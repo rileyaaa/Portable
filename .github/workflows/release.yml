@@ -45,6 +45,8 @@ jobs:
           WORKFLOW_INITIAL: 766d03b25943e9d7f4c893fcc33a95ff11330322
           FAILED_RELEASE: 9bc06f4e95ae24cfa9d46a71c755b94ec8bfe38f
           SSH_FIX: 33b14d831800b27bc7275f8b7f45ee60eeb1f1fb
+          LAST_REVIEWED: c094c82b418f415474d5eab38ecf72b77cafcdf1
+          REPAIR_PREPARED: 52a18c36c34a69d7a3fdd9a4545d32b87fbd0e70
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = 'rileyaaa/Portable'
@@ -52,7 +54,16 @@ jobs:
           test "$GITHUB_REF" = 'refs/heads/main'
           test "$INPUT_TAG" = 'v0.172.0-portable.2'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "$SSH_FIX"
+          test "$(git rev-parse HEAD^)" = "$REPAIR_PREPARED"
+          test "$(git rev-parse "$LAST_REVIEWED^")" = "$SSH_FIX"
+          test "$(git rev-parse "$LAST_REVIEWED^{tree}")" = 'ce0d98e38c1fe09f976bb1ba72b8817fc396fafb'
+          test "$(git rev-parse "$REPAIR_PREPARED^{tree}")" = '2022c8d6ccfcd986c6dafa2009018f42e3e5bf31'
+          git merge-base --is-ancestor "$LAST_REVIEWED" "$REPAIR_PREPARED"
+          test "$(git diff --name-only "$LAST_REVIEWED" "$REPAIR_PREPARED")" = "$(printf '%s\n' tests/check_browser_mcp_stdio.py tests/check_codex_browser_mcp.py tests/check_release_httpx_cli.py)"
+          test "$(git diff --diff-filter=M --name-only "$LAST_REVIEWED" "$REPAIR_PREPARED")" = "$(printf '%s\n' tests/check_browser_mcp_stdio.py tests/check_codex_browser_mcp.py)"
+          test "$(git diff --diff-filter=A --name-only "$LAST_REVIEWED" "$REPAIR_PREPARED")" = 'tests/check_release_httpx_cli.py'
+          test "$(git diff --name-only "$REPAIR_PREPARED" HEAD)" = '.github/workflows/release.yml'
+          test "$(git diff --diff-filter=M --name-only "$REPAIR_PREPARED" HEAD)" = '.github/workflows/release.yml'
           test "$(git rev-parse "$SSH_FIX^")" = "$FAILED_RELEASE"
           test "$(git rev-parse "$FAILED_RELEASE^")" = "$WORKFLOW_INITIAL"
           test "$(git rev-parse "$FAILED_RELEASE^^")" = "$PREPARED"
@@ -63,8 +74,8 @@ jobs:
           test "$(git diff --name-only "$FAILED_RELEASE" "$SSH_FIX")" = 'tests/test_portable_ssh.py'
           test "$(git diff --diff-filter=M --name-only "$FAILED_RELEASE" "$SSH_FIX")" = 'tests/test_portable_ssh.py'
           test "$(git rev-parse HEAD:tests/test_portable_ssh.py)" = '3a9c7944543ae977c308d80931b0540deea6b5b0'
-          test "$(git diff --name-only "$SSH_FIX" HEAD)" = '.github/workflows/release.yml'
-          test "$(git diff --diff-filter=M --name-only "$SSH_FIX" HEAD)" = '.github/workflows/release.yml'
+          test "$(git diff --name-only "$SSH_FIX" "$LAST_REVIEWED")" = '.github/workflows/release.yml'
+          test "$(git diff --diff-filter=M --name-only "$SSH_FIX" "$LAST_REVIEWED")" = '.github/workflows/release.yml'
           test "$(git rev-parse "$BASELINE^{tree}")" = '428360661c342304db7b370f4df199d5fa3d30fc'
           test "$(git rev-parse "$PREPARED^{tree}")" = 'f24eb20cbdb44825c1bd269b55e980ab00bc2e87'
           git merge-base --is-ancestor "$BASELINE" "$PREPARED"
@@ -177,28 +188,28 @@ jobs:
       - name: Native synthetic BAT, browser, MCP and HTTPX on an extraction of the same ZIP
         env:
           ARCHIVE: ${{ steps.package.outputs.archive }}
-          RELEASE_DIR: ${{ steps.package.outputs.output_dir }}
           VERIFIED_ZIP_SHA: ${{ steps.package.outputs.zip_sha256 }}
           VERIFIED_MANIFEST_SHA: ${{ steps.package.outputs.manifest_sha256 }}
           MANIFEST: ${{ steps.package.outputs.manifest }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ((Get-FileHash -LiteralPath $env:ARCHIVE -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:VERIFIED_ZIP_SHA) { throw 'ZIP changed before runtime checks' }
-          $extraction = Join-Path $env:RELEASE_DIR 'verified-extraction'
+          # Keep relocated WinPS/browser fixture paths below legacy MAX_PATH.
+          $extraction = Join-Path $env:RUNNER_TEMP ('p-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
           & .\tool\python\python.exe -I -B -c 'import pathlib,sys,zipfile; dest=pathlib.Path(sys.argv[1]); dest.mkdir(); z=zipfile.ZipFile(sys.argv[2]); z.extractall(dest); z.close()' $extraction $env:ARCHIVE
           if ($LASTEXITCODE -ne 0) { throw 'Verified ZIP extraction failed' }
           $package = Join-Path $extraction 'Codex'
           $harness = Join-Path $package 'tests'
           New-Item -ItemType Directory -Path $harness | Out-Null
           # Only the disposable extraction receives source-side test harnesses; never add them to the verified archive.
-          foreach ($test in @('test_launcher_smoke.ps1','test_browser_smoke.ps1','check_browser_mcp_stdio.py','check_codex_browser_mcp.py')) {
+          foreach ($test in @('test_launcher_smoke.ps1','test_browser_smoke.ps1','check_browser_mcp_stdio.py','check_codex_browser_mcp.py','check_release_httpx_cli.py')) {
             Copy-Item -LiteralPath (Join-Path 'tests' $test) -Destination $harness
           }
           Push-Location $package
           try {
             & .\tool\python\python.exe -I -B -c 'import sys; from importlib.metadata import version; assert len(sys.argv)==9 and all(version(n)==v for n,v in zip(sys.argv[1::2],sys.argv[2::2]))' httpx 0.29.0 rich 14.3.4 click 8.5.1 paramiko 5.1.0
             if ($LASTEXITCODE -ne 0) { throw 'Extracted fixed runtime dependencies differ' }
-            & .\tool\python\python.exe -I -B -m httpx --help
+            & .\tool\python\python.exe -I -B .\tests\check_release_httpx_cli.py
             if ($LASTEXITCODE -ne 0) { throw 'Extracted HTTPX CLI failed' }
             foreach ($test in @('test_launcher_smoke.ps1','test_browser_smoke.ps1')) {
               & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path 'tests' $test)
@@ -293,17 +304,53 @@ jobs:
             $response = $_.Exception.Response
             if ($null -eq $response -or [int]$response.StatusCode -ne 404) { throw }
           }
+          # A tag lookup alone does not cover unpublished drafts.
+          $releasesUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases"
+          function Read-ReleaseJson([string]$uri) {
+            $response = Invoke-WebRequest -Uri $uri -Headers $headers -UseBasicParsing -TimeoutSec 30
+            [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()) | ConvertFrom-Json
+          }
+          for ($page = 1; $page -le 100; $page++) {
+            $rows = @(Read-ReleaseJson ("$releasesUrl" + "?per_page=100&page=$page"))
+            foreach ($row in $rows) {
+              if ($row.tag_name -ceq $tag) { throw 'Release or draft already exists; no overwrite' }
+            }
+            if ($rows.Count -lt 100) { break }
+            if ($page -eq 100) { throw 'Release listing exceeds bounded absence check' }
+          }
           Write-Output "TAG_AND_RELEASE_ABSENT=PASS $tag"
           $notes = Join-Path (Split-Path -Parent $env:FILE_ARCHIVE) 'release-notes.md'
           $body = [IO.File]::ReadAllText((Join-Path $PWD '.github/release-notes/v0.172.0-portable.2.md'))
           $body += [Environment]::NewLine + [Environment]::NewLine + "Source commit: $env:VERIFIED_SHA" + [Environment]::NewLine + "Verified ZIP SHA-256: $env:VERIFIED_ZIP_SHA" + [Environment]::NewLine + "Windows run: https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" + [Environment]::NewLine
           [IO.File]::WriteAllText($notes, $body, (New-Object Text.UTF8Encoding($false)))
-          & gh release create $tag $env:FILE_ARCHIVE $env:FILE_MANIFEST $env:FILE_CHECKSUMS --repo $env:GITHUB_REPOSITORY --target $env:VERIFIED_SHA --title 'Codex Portable 0.172.0 - Portable r2' --notes-file $notes --draft
+          $title = 'Codex Portable 0.172.0 - Portable r2'
+          & gh release create $tag $env:FILE_ARCHIVE $env:FILE_MANIFEST $env:FILE_CHECKSUMS --repo $env:GITHUB_REPOSITORY --target $env:VERIFIED_SHA --title $title --notes-file $notes --draft
           if ($LASTEXITCODE -ne 0) { throw 'Draft creation/upload failed; no published release' }
-          $draftRaw = & gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft,tagName,targetCommitish,assets
+          $draftRaw = & gh release view $tag --repo $env:GITHUB_REPOSITORY --json databaseId,isDraft,tagName,targetCommitish,assets
           if ($LASTEXITCODE -ne 0) { throw 'Cannot read draft identity' }
           $draft = ($draftRaw -join [Environment]::NewLine) | ConvertFrom-Json
           if (-not $draft.isDraft -or $draft.tagName -cne $tag -or $draft.targetCommitish -cne $env:VERIFIED_SHA -or @($draft.assets).Count -ne 3) { throw 'Draft source/tag/assets mismatch' }
+          $draftId = [long]$draft.databaseId
+          if ($draftId -le 0) { throw 'Missing stable draft ID' }
+          $assetFiles = @($env:FILE_ARCHIVE,$env:FILE_MANIFEST,$env:FILE_CHECKSUMS)
+          function Normalize-Notes([string]$value) {
+            $value.Replace("`r`n","`n").TrimEnd([char[]]@([char]13,[char]10))
+          }
+          function Get-VerifiedReleaseIdentity([bool]$expectedDraft) {
+            $release = Read-ReleaseJson "$releasesUrl/$draftId"
+            if ([long]$release.id -ne $draftId -or $release.draft -ne $expectedDraft -or $release.prerelease -ne $false -or $release.tag_name -cne $tag -or $release.target_commitish -cne $env:VERIFIED_SHA -or $release.name -cne $title -or (Normalize-Notes $release.body) -cne (Normalize-Notes $body) -or @($release.assets).Count -ne 3) {
+              throw 'Release ID, source, tag, notes, state or asset count differs'
+            }
+            foreach ($file in $assetFiles) {
+              $name = Split-Path -Leaf $file
+              $asset = @($release.assets | Where-Object { $_.name -ceq $name })
+              if ($asset.Count -ne 1 -or [long]$asset[0].id -le 0 -or $asset[0].state -cne 'uploaded' -or [long]$asset[0].size -ne (Get-Item -LiteralPath $file).Length) { throw "Remote asset identity mismatch $name" }
+              $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($asset[0].digest -and $asset[0].digest -cne "sha256:$hash") { throw "Remote asset digest mismatch $name" }
+              "$name=$($asset[0].id):$($asset[0].size):$($asset[0].digest)"
+            }
+          }
+          $draftIdentity = @(Get-VerifiedReleaseIdentity $true) -join [Environment]::NewLine
           $received = Join-Path (Split-Path -Parent $env:FILE_ARCHIVE) 'github-readback'
           New-Item -Path $received -ItemType Directory | Out-Null
           & gh release download $tag --repo $env:GITHUB_REPOSITORY --dir $received
@@ -322,6 +369,13 @@ jobs:
           if ($result.archive_sha256 -cne $env:VERIFIED_ZIP_SHA -or $result.manifest_sha256 -cne $env:VERIFIED_MANIFEST_SHA -or $result.file_count -ne [int]$env:VERIFIED_FILE_COUNT -or $result.archive_bytes -ne [long]$env:VERIFIED_ARCHIVE_BYTES) { throw 'Remote ZIP or manifest mismatch' }
           $currentHead = (& git ls-remote origin refs/heads/main) -join [Environment]::NewLine
           if ($LASTEXITCODE -ne 0 -or -not $currentHead.StartsWith($env:VERIFIED_SHA + [char]9)) { throw 'Main changed during upload; leave draft' }
+          if ((@(Get-VerifiedReleaseIdentity $true) -join [Environment]::NewLine) -cne $draftIdentity) { throw 'Draft assets changed after byte readback; leave draft' }
+          $expectedTagRef = $env:VERIFIED_SHA + [char]9 + "refs/tags/$tag"
+          $tagBeforePublish = (& git ls-remote --tags origin "refs/tags/$tag") -join [Environment]::NewLine
+          if ($LASTEXITCODE -ne 0 -or ($tagBeforePublish -and $tagBeforePublish -cne $expectedTagRef)) { throw 'Tag changed before publication; leave draft' }
           & gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false --prerelease=false --latest=true
           if ($LASTEXITCODE -ne 0) { throw 'Cannot publish verified draft' }
+          $publishedTag = (& git ls-remote --tags origin "refs/tags/$tag") -join [Environment]::NewLine
+          if ($LASTEXITCODE -ne 0 -or $publishedTag -cne $expectedTagRef) { throw 'Published tag does not match verified source; inspect release' }
+          if ((@(Get-VerifiedReleaseIdentity $false) -join [Environment]::NewLine) -cne $draftIdentity) { throw 'Published release readback differs; inspect release' }
           Write-Output "PUBLISHED_RELEASE=$tag source=$env:VERIFIED_SHA sha256=$env:VERIFIED_ZIP_SHA"
