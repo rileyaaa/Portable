@@ -47,6 +47,7 @@ jobs:
           SSH_FIX: 33b14d831800b27bc7275f8b7f45ee60eeb1f1fb
           LAST_REVIEWED: c094c82b418f415474d5eab38ecf72b77cafcdf1
           REPAIR_PREPARED: 52a18c36c34a69d7a3fdd9a4545d32b87fbd0e70
+          REPAIR_WORKFLOW: b4105dfc7ac323583151830d98b1b230f469c735
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = 'rileyaaa/Portable'
@@ -54,7 +55,9 @@ jobs:
           test "$GITHUB_REF" = 'refs/heads/main'
           test "$INPUT_TAG" = 'v0.172.0-portable.2'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "$REPAIR_PREPARED"
+          test "$(git rev-parse HEAD^)" = "$REPAIR_WORKFLOW"
+          test "$(git rev-parse "$REPAIR_WORKFLOW^")" = "$REPAIR_PREPARED"
+          test "$(git rev-parse "$REPAIR_WORKFLOW^{tree}")" = 'd9b42030377373cb9235a679af84ed372ebcc3a5'
           test "$(git rev-parse "$LAST_REVIEWED^")" = "$SSH_FIX"
           test "$(git rev-parse "$LAST_REVIEWED^{tree}")" = 'ce0d98e38c1fe09f976bb1ba72b8817fc396fafb'
           test "$(git rev-parse "$REPAIR_PREPARED^{tree}")" = '2022c8d6ccfcd986c6dafa2009018f42e3e5bf31'
@@ -308,7 +311,9 @@ jobs:
           $releasesUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases"
           function Read-ReleaseJson([string]$uri) {
             $response = Invoke-WebRequest -Uri $uri -Headers $headers -UseBasicParsing -TimeoutSec 30
-            [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()) | ConvertFrom-Json
+            $parsed = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()) | ConvertFrom-Json
+            # WinPS 5.1 may emit a JSON array as one pipeline object.
+            foreach ($entry in $parsed) { $entry }
           }
           for ($page = 1; $page -le 100; $page++) {
             $rows = @(Read-ReleaseJson ("$releasesUrl" + "?per_page=100&page=$page"))
