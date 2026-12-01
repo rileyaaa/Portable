@@ -100,11 +100,28 @@ class FakeSFTP:
         assert remote == "/tmp/demo.log"
 
 
+class FakeTransport:
+    def __init__(self, active=True):
+        self.active = active
+
+    def is_active(self):
+        return self.active
+
+    def close(self):
+        self.active = False
+
+
 class FakeTransferClient:
-    def __init__(self):
-        self.sftp = FakeSFTP()
+    def __init__(self, sftp=None):
+        self.sftp = FakeSFTP() if sftp is None else sftp
+        self.transport = FakeTransport()
+        self.sftp_open_count = 0
+
+    def get_transport(self):
+        return self.transport
 
     def open_sftp(self):
+        self.sftp_open_count += 1
         return self.sftp
 
 
@@ -217,6 +234,41 @@ class PortableSSHTests(unittest.TestCase):
         SSH._upload(client, self.ws, "file.dat", "/tmp/demo.log", False)
         self.assertEqual(client.sftp.mode, "x+b")
         self.assertEqual(client.sftp.data.getvalue(), b"new synthetic data")
+        self.assertEqual(client.sftp_open_count, 3)
+        self.assertTrue(client.get_transport().is_active())
+
+    def test_sftp_refuses_missing_or_inactive_transport(self):
+        self.ws.path("uploads", "file.dat").write_bytes(b"synthetic")
+        for transport in (None, FakeTransport(active=False)):
+            with self.subTest(transport=transport):
+                client = FakeTransferClient()
+                client.transport = transport
+                with self.assertRaisesRegex(SSH.SSHBoundaryError, "session is not active"):
+                    SSH._download(client, self.ws, "/var/log/demo.log", "demo.log", False)
+                with self.assertRaisesRegex(SSH.SSHBoundaryError, "session is not active"):
+                    SSH._upload(client, self.ws, "file.dat", "/tmp/demo.log", False)
+                self.assertEqual(client.sftp_open_count, 0)
+                self.assertEqual(list(self.ws.directory("downloads").iterdir()), [])
+
+    def test_sftp_deadline_closes_transport_without_committing_download(self):
+        client = FakeTransferClient()
+
+        # Fire the real deadline callback during a partial download without
+        # relying on runner scheduling or a wall-clock sleep.
+        with mock.patch.object(SSH.threading, "Timer") as timer:
+            def partial_download(remote, handle):
+                handle.write(b"partial")
+                timer.call_args.args[1]()
+
+            with mock.patch.object(client.sftp, "getfo", side_effect=partial_download):
+                with self.assertRaisesRegex(SSH.SSHBoundaryError, "SFTP download timed out"):
+                    SSH._download(client, self.ws, "/var/log/demo.log", "demo.log", False)
+            timer.return_value.start.assert_called_once_with()
+            timer.return_value.cancel.assert_called_once_with()
+            timer.return_value.join.assert_called_once_with()
+        self.assertFalse(client.get_transport().is_active())
+        self.assertEqual(client.sftp_open_count, 1)
+        self.assertEqual(list(self.ws.directory("downloads").iterdir()), [])
 
     def test_generated_key_remains_work_local_and_is_never_replaced(self):
         try:
@@ -260,7 +312,7 @@ class PortableSSHTests(unittest.TestCase):
             def remove(self, remote):
                 self.removed = True
         sftp = FailingSFTP()
-        client = mock.Mock(open_sftp=lambda: sftp)
+        client = FakeTransferClient(sftp)
         with self.assertRaisesRegex(OSError, "synthetic network interruption"):
             SSH._upload(client, self.ws, "partial.dat", "/tmp/demo.log", False)
         self.assertTrue(sftp.removed)
@@ -289,7 +341,7 @@ class PortableSSHTests(unittest.TestCase):
                 raise PermissionError("synthetic cleanup refused")
 
         sftp = DeniedCleanupSFTP()
-        client = mock.Mock(open_sftp=lambda: sftp)
+        client = FakeTransferClient(sftp)
         captured = io.StringIO()
         with mock.patch.object(SSH.sys, "stderr", captured):
             with self.assertRaisesRegex(OSError, "synthetic upload interrupted"):
@@ -321,7 +373,7 @@ class PortableSSHTests(unittest.TestCase):
                 self.remove_called = True
 
         sftp = FailingOverwriteSFTP()
-        client = mock.Mock(open_sftp=lambda: sftp)
+        client = FakeTransferClient(sftp)
         captured = io.StringIO()
         with mock.patch.object(SSH.sys, "stderr", captured):
             with self.assertRaisesRegex(OSError, "synthetic overwrite interrupted"):
