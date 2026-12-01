@@ -15,6 +15,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import uuid
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -149,8 +150,18 @@ class Client:
                    CODEX_PROXY_FOR_SUBPROCESS="false", CODEX_SANDBOX_NETWORK_ACCESS="true")
         scratch = root / "tmp"
         scratch.mkdir(exist_ok=True)
-        for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
-            env[key] = str(scratch)
+        for part in (*reversed(scratch.parents), scratch):
+            ordinary(part)
+            assert part.is_dir()
+        runtime = scratch / ("browser-mcp-outer-" + uuid.uuid4().hex)
+        runtime.mkdir()
+        for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
+                    "TMPDIR", "PROGRAMDATA", "ALLUSERSPROFILE"):
+            env[key] = str(runtime)
+        env["PSModuleAnalysisCachePath"] = str(runtime / "module-cache")
+        env["POWERSHELL_TELEMETRY_OPTOUT"] = "1"
+        self.unexpected_cache = root / "Microsoft/Windows/PowerShell/ModuleAnalysisCache"
+        assert not self.unexpected_cache.exists()
         if proxy_port:
             env.update(CODEX_PROXY_ENABLED="true", CODEX_PROXY_FOR_SUBPROCESS="true",
                        HTTP_PROXY=f"http://codex:synthetic@127.0.0.1:{proxy_port}",
@@ -224,6 +235,7 @@ class Client:
             self.proc.stdin.close()
             self.proc.wait(timeout=30)
             assert self.proc.returncode == 0, self.errors
+            assert not self.unexpected_cache.exists(), self.unexpected_cache
         except BaseException:
             if self.proc.poll() is None:
                 subprocess.run([str(self.taskkill), "/PID", str(self.proc.pid), "/T", "/F"],
