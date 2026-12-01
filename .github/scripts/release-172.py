@@ -115,7 +115,7 @@ def verify_sums(directory):
     actual = {path.name: file_identity(path)[1] for path in (archive, manifest)}
     expected = "".join(actual[name]["sha256"] + "  " + name + "\n"
                        for name in (ARCHIVE, "release-manifest.json"))
-    require(sums.read_bytes() == expected.encode("ascii"), "SHA256SUMS differs from actual assets")
+    require(sums.read_bytes() in (expected.encode("ascii"), expected.replace("\n", "\r\n").encode("ascii")), "SHA256SUMS differs from actual assets")
     return actual
 
 
