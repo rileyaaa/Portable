@@ -25,7 +25,7 @@ try {
     }
     # Only the root marker is needed; this test never executes Codex.
     [IO.File]::WriteAllText((Join-Path $fixture 'codex.exe'), 'synthetic package marker', $utf8)
-    foreach ($relative in @('tool/automation/playwright', 'tool/automation/browsers')) {
+    foreach ($relative in @('tool/automation/playwright', 'b01')) {
         $source = Join-Path $root $relative
         Assert-AutomationTree -Root $root -Path $source
         Copy-Item -LiteralPath $source -Destination (Join-Path $fixture $relative) -Recurse
