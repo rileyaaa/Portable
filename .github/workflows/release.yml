@@ -42,6 +42,7 @@ jobs:
           INPUT_TAG: ${{ inputs.release_tag }}
           BASELINE: 5b5803b4d1c98e6052c7ac0fcf917a406cca2730
           PREPARED: 28630ff9a94950165aa0ea1b56771a5542bf2ade
+          WORKFLOW_INITIAL: 766d03b25943e9d7f4c893fcc33a95ff11330322
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = 'rileyaaa/Portable'
@@ -49,7 +50,10 @@ jobs:
           test "$GITHUB_REF" = 'refs/heads/main'
           test "$INPUT_TAG" = 'v0.172.0-portable.2'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "$PREPARED"
+          test "$(git rev-parse HEAD^)" = "$WORKFLOW_INITIAL"
+          test "$(git rev-parse HEAD^^)" = "$PREPARED"
+          test "$(git rev-parse "$WORKFLOW_INITIAL^{tree}")" = '2abaad0a4c57de98111ed0b2a0b81c7348939d89'
+          test "$(git diff --name-only "$WORKFLOW_INITIAL" HEAD)" = '.github/workflows/release.yml'
           test "$(git rev-parse "$BASELINE^{tree}")" = '428360661c342304db7b370f4df199d5fa3d30fc'
           test "$(git rev-parse "$PREPARED^{tree}")" = 'f24eb20cbdb44825c1bd269b55e980ab00bc2e87'
           git merge-base --is-ancestor "$BASELINE" "$PREPARED"
@@ -181,7 +185,7 @@ jobs:
           }
           Push-Location $package
           try {
-            & .\tool\python\python.exe -I -B -c 'from importlib.metadata import version; assert {n:version(n) for n in ("httpx","rich","click","paramiko")} == {"httpx":"0.29.0","rich":"14.3.4","click":"8.5.1","paramiko":"5.1.0"}'
+            & .\tool\python\python.exe -I -B -c 'import sys; from importlib.metadata import version; assert len(sys.argv)==9 and all(version(n)==v for n,v in zip(sys.argv[1::2],sys.argv[2::2]))' httpx 0.29.0 rich 14.3.4 click 8.5.1 paramiko 5.1.0
             if ($LASTEXITCODE -ne 0) { throw 'Extracted fixed runtime dependencies differ' }
             & .\tool\python\python.exe -I -B -m httpx --help
             if ($LASTEXITCODE -ne 0) { throw 'Extracted HTTPX CLI failed' }
