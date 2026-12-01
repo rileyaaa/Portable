@@ -256,7 +256,7 @@ def main():
         fixture = Path(owned) / "Portable relocated with spaces"
         fixture.mkdir()
         for relative in ("env.ps1", "tool/portable-process.ps1",
-                         "tool/node/node.exe", "tool/automation"):
+                         "tool/node/node.exe", "tool/automation", "b01"):
             copy_input(relative, fixture)
         workspace = fixture / "work/browser-debug"
         workspace.mkdir(parents=True)
