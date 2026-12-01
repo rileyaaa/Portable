@@ -210,7 +210,7 @@ def main():
                                         "Bypass", "-File", str(entry), "-TaskAuthorized",
                                         "-Workspace", str(workspace)]),
                 "cwd = " + json.dumps(str(fixture / "work")),
-                'env_vars = ["CODEX_INSTALL_DIR","CODEX_HOME","CODEX_PROXY_ENABLED","CODEX_PROXY_FOR_SUBPROCESS","CODEX_SANDBOX_NETWORK_ACCESS","HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","NO_PROXY"]',
+                'env_vars = ["CODEX_INSTALL_DIR","CODEX_HOME","CODEX_PROXY_ENABLED","CODEX_PROXY_FOR_SUBPROCESS","CODEX_SANDBOX_NETWORK_ACCESS","HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","NO_PROXY","PSModuleAnalysisCachePath","LOCALAPPDATA","APPDATA","USERPROFILE","HOME","TEMP","TMP"]',
                 "startup_timeout_sec = 120",
                 "tool_timeout_sec = 120",
                 "supports_parallel_tool_calls = false",
