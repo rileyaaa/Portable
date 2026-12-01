@@ -621,6 +621,7 @@ def main():
             m.copy_input(relative, fixture)
         if mode in {"browser", "browser-check"}:
             m.copy_input("tool/automation", fixture)
+            m.copy_input("b01", fixture)
         if mode == "browser":
             source = ROOT / "Version_History/YOLO mode\u4e13\u7528\u5305-env.ps1"
             m.ordinary(source)

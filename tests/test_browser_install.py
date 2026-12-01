@@ -25,24 +25,25 @@ class BrowserInstallTests(unittest.TestCase):
         self.archive = self.root / "browser.zip"
         self.stage = self.root / "stage"
         self.stage.mkdir()
-        self.prefix = "tool/automation/browsers/chromium-1247/"
+        self.prefix = "b01/"
 
     def make_archive(self, files):
         with zipfile.ZipFile(self.archive, "w") as output:
             for name, value in files.items():
                 output.writestr(name, value)
         return {"archive": {"size": self.archive.stat().st_size, "sha256": browser.digest(self.archive)},
-                "files": {self.prefix + name: {"size": len(value), "sha256": hashlib.sha256(value).hexdigest()}
+                "files": {self.prefix + name.removeprefix("chrome-win64/"): {"size": len(value), "sha256": hashlib.sha256(value).hexdigest()}
                           for name, value in files.items()}}
 
     def test_archive_inventory_and_content_are_verified_before_use(self):
         manifest = self.make_archive({"chrome-win64/chrome.exe": b"synthetic", "chrome-win64/locales/en.pak": b"locale"})
         browser.extract_archive(self.root, self.archive, self.stage, manifest, self.prefix)
-        self.assertEqual((self.stage / "chrome-win64/chrome.exe").read_bytes(), b"synthetic")
-        self.assertEqual((self.stage / "chrome-win64/locales/en.pak").read_bytes(), b"locale")
+        self.assertEqual((self.stage / "chrome.exe").read_bytes(), b"synthetic")
+        self.assertEqual((self.stage / "locales/en.pak").read_bytes(), b"locale")
+        self.assertFalse((self.stage / "chrome-win64").exists())
         bad_stage = self.root / "bad-stage"
         bad_stage.mkdir()
-        manifest["files"][self.prefix + "chrome-win64/chrome.exe"]["sha256"] = "0" * 64
+        manifest["files"][self.prefix + "chrome.exe"]["sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "digest differs"):
             browser.extract_archive(self.root, self.archive, bad_stage, manifest, self.prefix)
 
@@ -51,11 +52,11 @@ class BrowserInstallTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsafe"):
             browser.extract_archive(self.root, self.archive, self.stage, manifest, self.prefix)
         self.assertEqual(list(self.stage.iterdir()), [])
-        manifest = self.make_archive({"chrome-win64/chrome.exe": b"synthetic"})
+        manifest = self.make_archive({"chrome-win64/locales/en.pak": b"synthetic"})
         outside = self.root / "outside"
         outside.mkdir()
         try:
-            os.symlink(outside, self.stage / "chrome-win64", target_is_directory=True)
+            os.symlink(outside, self.stage / "locales", target_is_directory=True)
         except OSError as error:
             self.skipTest("Directory symlinks unavailable: " + str(error))
         with self.assertRaisesRegex(ValueError, "links"):
@@ -63,7 +64,7 @@ class BrowserInstallTests(unittest.TestCase):
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_browser_download_rejects_redirect_before_following_it(self):
-        url = "https://storage.googleapis.com/chrome-for-testing-public/155.0.8059.12/win64/chrome-win64.zip"
+        url = "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/win64/chrome-win64.zip"
         request = browser.urllib.request.Request(url)
         with self.assertRaisesRegex(ValueError, "Pinned browser download must not redirect"):
             browser._RejectBrowserDownloadRedirect().redirect_request(
@@ -71,7 +72,8 @@ class BrowserInstallTests(unittest.TestCase):
 
     def test_pinned_browser_inventory_matches_installed_official_bytes(self):
         manifest, prefix = browser.load_manifest(ROOT)
-        self.assertEqual(prefix, "tool/automation/browsers/chromium-1247/")
+        self.assertEqual(prefix, "b01/")
+        self.assertEqual(manifest["schemaVersion"], 2)
         self.assertEqual(manifest["fileCount"], 305)
         browser.verify_payload(ROOT, manifest)
 

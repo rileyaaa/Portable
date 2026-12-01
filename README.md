@@ -10,9 +10,9 @@
 
 发行命名为 `Codex Portable <CodexVersion> - Portable r<N>`；同一客户端版本的打包更新递增便携修订。优先下载 [Releases](https://github.com/rileyaaa/Portable/releases) 中命名为 `Codex-Portable-版本-windows-x64.zip` 的发行附件，并用同次发布的 `SHA256SUMS` 核对摘要。客户发行包不包含第一方测试/夹具、CI、Git 配置、开发记录和打包器、用户运行数据；完整固定运行依赖和许可随包保留。GitHub 自动生成的 Source code ZIP 不等同于便携发行包。
 
-**2026-12-01 状态：** 最新已发布附件为 [v0.172.0-portable.1](https://github.com/rileyaaa/Portable/releases/tag/v0.172.0-portable.1)；本源码拟下一修订 v0.172.0-portable.2，尚未正式打包上传或签收。开发阶段 [Windows 46590380274](https://github.com/rileyaaa/Portable/actions/runs/46590380274) 的真实 x64 候选 ZIP（SHA-256 `5c8127523b04f4f5f8903ead43db0b7e76b01633939d51339d8ad3905c76f362`）已通过限定范围的搬迁、PDF 生命周期、BAT 清理、浏览器、SSH/SFTP、课件/OCR、Codex 五模式及新增七项继承变量行为验证。原整包终验仍失败；这些证据属于该候选 ZIP，不是当前 main 重新构建附件的证明。升级、受控 PS7 和未验范围见下文。
+**2026-12-01 正式发行：** [v0.172.0-portable.2](https://github.com/rileyaaa/Portable/releases/tag/v0.172.0-portable.2) 已正式发布；[Windows 46611853150](https://github.com/rileyaaa/Portable/actions/runs/46611853150) 三个 job 全部通过。固定源码 `5a884575089e5a730abe229cd2588020bb948802`，ZIP SHA-256 `0cd82e7fbd8cd0f4673d42b0c4423491e9fed5f1ee96da69537b8d2078b57159`。本次发布已实际解压、搬迁、验证 BAT/本地模拟 Responses、HTTPX CLI、浏览器与 MCP，并上传后下载回读校验。此前开发候选的 SSH/SFTP、课件 OCR、受控 PS7、PDF 与 PyInstaller 等证据仍按各自测试包和范围记录，不能替代本次未执行的原生/真实账号场景。main 后续清场不是新发行；[开发与验收记录](https://github.com/rileyaaa/Portable/blob/main/DEVELOPMENT.md) 说明固定来源和未验项目。
 
-新版官方 EXE、搜索程序和配套浏览器使用 Git LFS 管理。通过 Git 克隆后先执行 `git lfs pull`；使用源码 ZIP 时确认其中包含实际 EXE，而不是文本形式的 LFS 指针。缺少实际工件时按[工具文档](tool/工具更新说明.md)取得并校验完整运行包。
+新版官方 EXE、搜索程序和配套浏览器使用 Git LFS 管理。通过 Git 克隆后先执行 `git lfs pull`；使用源码 ZIP 时确认其中包含实际 EXE，而不是文本形式的 LFS 指针。缺少实际工件时按[工具文档](#工具更新与包内命令)取得并校验完整运行包。
 
 1. 解压到独立目录，例如 `D:\Codex` 或 `E:\Tools\Codex Portable`。不要从压缩包、网络盘或 symlink/junction 路径运行。
 2. 保留清单中的六个运行文件：主客户端、Code Mode Host、两个根目录沙箱助手、`codex-package.json` 和 `codex-path/rg.exe`，以及布局所需的 `codex-resources` 目录，不要只复制两个 EXE。
@@ -126,11 +126,7 @@ $env:CODEX_TUI_FULLSCREEN_TRANSCRIPT = "true"
 
 ### 代理与账号检查
 
-**Codex 0.166.0 便携包发布门禁：** 两次代理修复使用同一官方 0.166.0 运行时，不更改认证或权限默认值。正式打包前必须在 Windows runner 使用包内 Python 完成当前源码的全量门禁和新的 10 轮随机种子回归，源码变化或任一失败、错误、跳过均阻止发布。十轮包含代理单元、回环 TCP/子进程、h11 互操作与运行时/模式副本/打包回归，不将它称为整个产品十次真机验收。发布状态和真实结果以对应 Release/Actions 为准。
-
-**2026-10-30 源码修正：** HTTP bridge 已修复 CONNECT 单向半关闭时提前截断另一方向数据、上游响应中断后把第二个 HTTP 错误状态拼进响应体，以及非 ASCII 代理认证头异常。正常认证仍使用恒定时间比较；认证头只裁剪 HTTP 允许的空格和制表符，不把其他空白字符归一化成有效凭据。监听范围、代理路由、超时及权限默认值不变。新增离线故障注入与本机 TCP 回归，覆盖双向半关闭、分块请求、流水线隔离和响应中断；这些检查不替代 Windows、真实 SOCKS 服务或付费 API 验收，此前已删除的旧 r1 发行包不包含本次源码补丁。
-
-**同日十轮复查补充：** 修复 Basic 认证方案名大小写兼容、扩展 HTTP 方法被误拒绝、端口/IPv6 authority 校验过宽、HTTP/1.0 错误接受 chunked 请求和上游未发送响应即关闭时没有返回 502 的问题；客户端语法错误、请求超时、请求体过大与请求头过大分别返回 400、408、413、431，已经开始的响应仍不会追加第二个错误状态。凭据本身区分大小写并继续恒定时间比较；监听、代理路由、限额和权限默认值不变。新增参数化边界、随机分片、并发 TCP 与独立 h11 互操作检查；这些检查运行在 Linux，本机合成上游不等同于真实 PySocks/SOCKS 协商、Windows 或实际账号验收。上述修复与独立 Exec Server 精简内容统一进入重新打包的 `v0.166.0-portable.1`；原 r1 已删除且没有残留标签，r2 仅在新 r1 经 Windows 全量测试、十轮检查、ZIP 上传回读验证并正式发布后删除。稳定可用的 0.164.0 发行包不受影响。
+代理桥沿用已验证的 HTTP/SOCKS 受控实现与回归；原 0.166.0 多轮修复记录保留在固定版本历史，不是当前 r2 的发布门禁。
 
 代理默认关闭，可在菜单或 `CODEX_PROXY_ENABLED` 中开启。`CODEX_PROXY_PROTOCOL` 支持 `socks5` / `http`，默认端点为 `127.0.0.1:10808`；SOCKS5 默认通过包内 Python 的 HTTP bridge 使用，bridge 仅监听回环地址。
 
@@ -176,7 +172,7 @@ $env:CODEX_TUI_FULLSCREEN_TRANSCRIPT = "true"
 | Word / PPT / Excel | 保留 `docx`、`pptx`、`xlsx`。用户提供的模板优先；PPT 检查版式、层次、字体与实际预览，Word 保留样式和结构，Excel 检查公式及重算结果。缺渲染/重算工具时明确标注未验证。 |
 | PDF 编辑与大量手册阅读 | 普通编辑使用 `pdf`；`pdf-library` 使用 PyMuPDF4LLM 按页转换并建立本地索引，先搜索后读取命中页，支持增量更新和纯 Markdown ZIP。仅转换格式不保证省 token；避免一次加载全部全文。OCR 引擎尚未预置，扫描/图中文字会标为待处理。 |
 | APK / MuMu | `apk-test-router` 按任务读取插件内唯一的完整流程；你的 `mumu-adb` 保留。测试优先考虑 Appium/UiAutomator2 的 UI 树、resource-id、accessibility 和等待条件，画布/游戏界面仍可能需要截图。完整 SDK/JDK/Appium 尚未预置。 |
-| 网页调试 | `browser-debug` 共用一套 Playwright：任务脚本、可选 MCP、控制台/网络及 CDP 诊断都使用同一份 Chromium，无需 ChromeDriver，也不另装 Chrome DevTools MCP。已迁入正式 Playwright 1.65.1（内建 MCP）与 Windows x64 Chrome for Testing Stable 158.0.8127.88/r1727472；浏览器约 449 MiB 解压体积。候选 Windows task、stdio、native Codex 和长路径业务入口已实测；宿主 LocalLow 变化未归属。 |
+| 网页调试 | `browser-debug` 共用一套 Playwright：任务脚本、可选 MCP、控制台/网络及 CDP 诊断都使用同一份 Chromium，无需 ChromeDriver，也不另装 Chrome DevTools MCP。已迁入正式 Playwright 1.65.1（内建 MCP）与 Windows x64 Chrome for Testing Stable 158.0.8127.88/r1727472；浏览器约 449 MiB 解压体积。正式 r2 的实际 task、stdio MCP、native Codex 浏览器 smoke 已通过；长路径及 LocalLow 边界仍按开发证据单列。 |
 | Windows 应用调试 | `windows-desktop` 使用系统 UI Automation，仅处理明确指定的进程主窗口。默认读取控件树，点击/赋值需明确选择；不提供全盘 Shell、注册表或整桌面 MCP。实际 Windows 行为待验。 |
 
 维护模式的 `mcp` / `plugin` 管理命令也需对应开关和 `--portable-extensions`，确保命令处理完整的该类配置；缺少时明确拒绝，不会清空保存的配置。成功修改只回写当前类型，另一类保持不变；查看无变更不回写。首次迁移旧 config 中的扩展时，先保存到 `home\portable-extensions.toml`，再重建生成配置；即使后续启动失败，也可重试。已有持久文件优先（空文件表示已清空），启动不会用旧配置覆盖它。
@@ -189,7 +185,7 @@ $env:CODEX_TUI_FULLSCREEN_TRANSCRIPT = "true"
 
 当前包保留 Python 的网络、数据、Office/PDF 依赖，支持日常脚本开发和调试；Node 用于已有浏览器工具与账号转换器，Android 已有工具和技能也保留。Git、完整 Android SDK/JDK、Office 渲染和通用 OCR 等可选工具尚未预置（课件专用简中原生备援除外），目录或变量存在不表示工具已安装。
 
-Go、uv 系列和可再生 Python 字节码仍不包含在默认包中。已恢复 PyInstaller 6.21.0、配套 hooks 和必要依赖；AI 在明确的打包任务中直接使用包内 `python.exe -m PyInstaller`，不另维护专用 CMD 或自定义封装，也不直接执行带旧安装路径的 vendor EXE。AI 须按项目约定设置包内 tmp、cache 和工作输出路径。默认 PATH 不暴露 vendor Python bin 中绑定旧绝对路径的 EXE；使用已有便携 CMD 或包内 Python 模块。实际 Windows EXE 冻结构建仍需按任务验收；依赖维护继续使用包内 pip、固定版本和 wheel 摘要，见 [工具下载与更新](tool/工具更新说明.md)。
+Go、uv 系列和可再生 Python 字节码仍不包含在默认包中。已恢复 PyInstaller 6.21.0、配套 hooks 和必要依赖；AI 在明确的打包任务中直接使用包内 `python.exe -m PyInstaller`，不另维护专用 CMD 或自定义封装，也不直接执行带旧安装路径的 vendor EXE。AI 须按项目约定设置包内 tmp、cache 和工作输出路径。默认 PATH 不暴露 vendor Python bin 中绑定旧绝对路径的 EXE；使用已有便携 CMD 或包内 Python 模块。实际 Windows EXE 冻结构建仍需按任务验收；依赖维护继续使用包内 pip、固定版本和 wheel 摘要，见 [工具下载与更新](#工具更新与包内命令)。
 
 启动器固定 `PIP_CONFIG_FILE=nul`，日常 Agent 命令与安装器均不读取宿主的 `pip.ini`；依赖维护参数按工具文档显式指定。
 
@@ -204,7 +200,25 @@ Go、uv 系列和可再生 Python 字节码仍不包含在默认包中。已恢�
 | 移动后仍访问旧位置 | 核对自定义模型指令、MCP、插件和本机配置中的绝对路径。 |
 | 提示存在宿主系统配置 | 默认拒绝加载；只有确需采用组织系统策略时，才显式设置 `CODEX_ALLOW_HOST_SYSTEM_CONFIG=true`。 |
 
-本源码树同步自已取得限定 Windows 证据的产品候选，不包含开发分支门铃或 CI 回执。维护者按 [工具文档](tool/工具更新说明.md) 准备固定运行组件、完成兼容与正式 Windows 验证、生成清单并回读上传附件后才能正式发布；不从源树或旧候选运行推断新附件已经可用。账号格式转换器独立说明见 [子项目 README](Version_History/AI%20account%20format%20conversion/README.md)。
+开发者请阅读 [DEVELOPMENT.md](https://github.com/rileyaaa/Portable/blob/main/DEVELOPMENT.md)。正式发行仅使用已批准的固定版本、固定源码和工件清单；当前 main 的整理提交不重新发布旧标签。账号格式转换器说明已合并至本文末尾。
+
+### 工具更新与包内命令
+
+正式 r2 的包内 Python 为 **3.14.10**、Node.js **26.13.1**、npm **11.20.0**、Corepack **0.35.0**；pip 使用固定 wheel 锁。HTTPX CLI 在正式 ZIP 中使用 HTTPX 0.29.0 / Rich 14.3.4 / Click 8.5.1，从 `tool/bin/httpx.cmd` 进入，普通运行无需联网安装。源码检出保留构建输入版本，不能当成发行包版本。
+
+工具来源与维护版本以 [DEVELOPMENT.md](https://github.com/rileyaaa/Portable/blob/main/DEVELOPMENT.md) 及各清单为准。常见工具不足时按包内位置补齐经授权的固定版本；先退出活动会话，不修改宿主 PATH，不回退宿主同名程序。依赖损坏优先重新解压已校验的正式 ZIP，维护者才在受控环境执行 `tool/setup-tools.ps1`、锁定 wheel 同版修复。
+
+已由 BAT 初始化的包内终端可使用：
+
+```powershell
+.\tool\bin\httpx.cmd --help
+.\tool\automation\install-browser.ps1 -Check
+.\tool\automation\start-browser.ps1 -Check
+```
+
+Chromium 使用包内固定 `b01\chrome.exe`，检查不启动浏览器；缺少工件时按固定清单修复，只有明确选择安装任务才使用 `install-browser.ps1 -Install`。实际任务通过 browser-debug 技能选择已授权的包内脚本或 stdio MCP。浏览器资料默认在 `cache/browser` 保留，清理使用根 BAT；活动期间拒绝并行打开或清理。
+
+Android Platform Tools 37.0.1 已随包提供；目前仅允许包内受保护 ADB 检查 `tool\python\python.exe -I -B tool\portable-adb.py --check`。原生 ADB 仍未完成安全 profile / 设备 / 进程与文件清理验收，不把退出 2/3/4 或版本字符串视作可运行授权。通用 OCR、完整 SDK/JDK、Appium、LibreOffice、Pandoc 等未预置；课件简中 OCR 备援是独立例外。
 
 ### 升级已有便携包
 
@@ -212,13 +226,13 @@ Go、uv 系列和可再生 Python 字节码仍不包含在默认包中。已恢�
 
 ## SSH / SFTP 扩展
 
-已在源码中加入 `tool/portable-ssh.py` 与 `home/skills/portable-ssh`，目标是通过包内 Python / Paramiko 操作用户明确授权的远端主机。私钥、固定主机指纹及本地传输文件集中在包内 `work/ssh/`（Git 和客户 ZIP 均排除），默认拒绝读取宿主 `~/.ssh`、SSH Agent，且不会自动信任远端主机。连接、执行命令和传输操作须指定目标并明确授权。完整使用方法见 [SSH 技能说明](home/skills/portable-ssh/SKILL.md)。
+正式 r2 保留 `tool/portable-ssh.py` 与 `home/skills/portable-ssh`，目标是通过包内 Python / Paramiko 操作用户明确授权的远端主机。私钥、固定主机指纹及本地传输文件集中在包内 `work/ssh/`（Git 和客户 ZIP 均排除），默认拒绝读取宿主 `~/.ssh`、SSH Agent，且不会自动信任远端主机。连接、执行命令和传输操作须指定目标并明确授权。完整使用方法见 [SSH 技能说明](home/skills/portable-ssh/SKILL.md)。
 
-**Windows 候选已取得包内 SSH/SFTP 受控真实协议证据。** [46590380274](https://github.com/rileyaaa/Portable/actions/runs/46590380274) 原日志 1208–1228 使用包内 Python 3.14 / Paramiko 5.1.0 核对 308 个固定依赖文件、许可、回环主机固定指纹、Ed25519、命令与 SFTP 不覆盖及六处截止边界；不回退宿主解释器。使用前按 Skill 生成/选择包内私钥、独立核验并固定服务端 SHA256 指纹，再按明确授权执行或传输。该证据仅限受控回环，不代表任意外部服务器或真实账号验收。
+**Windows 候选已取得包内 SSH/SFTP 受控真实协议证据。** [历史开发候选 46590380274 记录](https://github.com/rileyaaa/Portable/blob/1fb25369e55a524b31a189516498a51725ee8299/DEVELOPMENT.md) 原日志 1208–1228 使用包内 Python 3.14 / Paramiko 5.1.0 核对 308 个固定依赖文件、许可、回环主机固定指纹、Ed25519、命令与 SFTP 不覆盖及六处截止边界；不回退宿主解释器。使用前按 Skill 生成/选择包内私钥、独立核验并固定服务端 SHA256 指纹，再按明确授权执行或传输。该证据仅限受控回环，不代表任意外部服务器或真实账号验收。
 
 ## 课件与练习助手
 
-只处理用户明确授权、规则允许 AI 辅助的课件和练习页面；不得替用户登录、获取凭据、开始计时、提交测验或绕过站点限制。按 [课件 Skill](home/skills/course-assistant/SKILL.md) 明确选定已授权账号/页面及任务，使用独立 owner、本地命名管道 MCP、账号隔离目录及 OCR。默认不自动注册或启动；仅缺少 Windows 中文 OCR 时使用包内 Tesseract 5.5.4 / chi_sim 备援，不使用外部 OCR、不自动交卷。[46590380274](https://github.com/rileyaaa/Portable/actions/runs/46590380274) 原日志 2103–2129 已验证双独立会话、20/35/50 分批、两份 50/50 待提交状态、九格中文 OCR、四个数值/坐标、缺语言拒绝、真实重连和独立清理；该 runner 的系统中文 OCR 不可用，实测为包内备援，不代表系统 OCR 或真实外部站点验收。
+只处理用户明确授权、规则允许 AI 辅助的课件和练习页面；不得替用户登录、获取凭据、开始计时、提交测验或绕过站点限制。按 [课件 Skill](home/skills/course-assistant/SKILL.md) 明确选定已授权账号/页面及任务，使用独立 owner、本地命名管道 MCP、账号隔离目录及 OCR。默认不自动注册或启动；仅缺少 Windows 中文 OCR 时使用包内 Tesseract 5.5.4 / chi_sim 备援，不使用外部 OCR、不自动交卷。[历史开发候选 46590380274 记录](https://github.com/rileyaaa/Portable/blob/1fb25369e55a524b31a189516498a51725ee8299/DEVELOPMENT.md) 原日志 2103–2129 已验证双独立会话、20/35/50 分批、两份 50/50 待提交状态、九格中文 OCR、四个数值/坐标、缺语言拒绝、真实重连和独立清理；该 runner 的系统中文 OCR 不可用，实测为包内备援，不代表系统 OCR 或真实外部站点验收。
 
 ## 受控官方 PowerShell 7 任务入口
 
@@ -228,6 +242,59 @@ Go、uv 系列和可再生 Python 字节码仍不包含在默认包中。已恢�
 & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -File .\tool\automation\start-powershell7.ps1 -TaskAuthorized -TaskScript work\task.ps1
 ```
 
-这是本项目对官方引擎的受控首命令与 Job 生命周期入口，并非微软提供的 pre-init 开关。不安装/替换引擎、不绕过执行策略；子 PS7 任务应再次走同一入口。候选 [46590380274](https://github.com/rileyaaa/Portable/actions/runs/46590380274) 原日志 1262/1267 证明父子自动加载、同名宿主模块负控、外部任务拒绝及异常清理通过，仅限该入口已测范围。
+这是本项目对官方引擎的受控首命令与 Job 生命周期入口，并非微软提供的 pre-init 开关。不安装/替换引擎、不绕过执行策略；子 PS7 任务应再次走同一入口。候选 [历史开发候选 46590380274 记录](https://github.com/rileyaaa/Portable/blob/1fb25369e55a524b31a189516498a51725ee8299/DEVELOPMENT.md) 原日志 1262/1267 证明父子自动加载、同名宿主模块负控、外部任务拒绝及异常清理通过，仅限该入口已测范围。
 
-默认 stock Codex 的 normal/unknown PS7 启动仍会重插共享模块路径：实际 engine/package/builtin/other=1/1/1/2，要求仍为 1/1/1/0（2065–2066），不能用受控入口或启动后重置冒充默认隔离。LocalLow 实际长路径浏览器入口观察到空 Temp 与父目录 mtime 变化、零新增文件，创建者未证实，不能称全局零外写。ADB 仅云端守卫/包内 I/O 限定通过，原生 BLOCKED_PROFILE / NOT_RUN，不使用未获准设备。交互终端、一次性账号、预置管理策略三项缺前提仍未跑；unknown 退出后 WAL 本轮未证明。原 68 项为 58/0/10，新增十项行为为 7/0/3、正向功能通过数 0，两者不可相加。整包候选仍红，不宣称全量验收通过。
+默认 stock Codex 的 normal/unknown PS7 启动仍会重插共享模块路径：实际 engine/package/builtin/other=1/1/1/2，要求仍为 1/1/1/0（2065–2066），不能用受控入口或启动后重置冒充默认隔离。LocalLow 实际长路径浏览器入口观察到空 Temp 与父目录 mtime 变化、零新增文件，创建者未证实，不能称全局零外写。ADB 仅云端守卫/包内 I/O 限定通过，原生 BLOCKED_PROFILE / NOT_RUN，不使用未获准设备。交互终端、一次性账号、预置管理策略三项缺前提仍未跑；unknown 退出后 WAL 本轮未证明。原 68 项为 58/0/10，新增十项行为为 7/0/3、正向功能通过数 0，两者不可相加。原开发候选仍有失败/未运行项目；正式 r2 的独立发行门禁全绿不代表这些项目已全部补验。历史跑次已清理，以上候选证据保留于固定 Git 开发记录。
+
+## AI 账号格式转换器
+
+这是独立的本地静态工具，用于识别账号数据并转换为不同客户端或代理平台的配置格式。打开 [转换器 index.html](Version_History/AI%20account%20format%20conversion/index.html) 即可使用，不需要后端或安装依赖；移动整个目录后仍可运行。
+
+### 使用
+
+1. 用浏览器打开 `index.html`，粘贴文本、选择文件或拖入文件。
+2. 查看识别到的账号、缺失字段和有效期提示；需要时启用规则映射或字段补全。
+3. 选择输出格式，复制、下载单个结果，或点击“下载ZIP”保存批量结果。
+4. 使用后清空输入并关闭页面，妥善保管剪贴板和下载文件。
+
+工具业务代码不发送网络请求，也不使用 localStorage、sessionStorage、IndexedDB、Service Worker 或 Cache API。导入的账号类型按纯文本显示，不作为 HTML 执行。转换结果在内存中生成；主动复制会写入剪贴板，主动下载会交给浏览器保存。下载位置由浏览器决定，需要留在便携包内时，请选择包内工作目录。
+
+### 输入与输出
+
+| 输入 | 支持的形式 |
+| --- | --- |
+| ChatGPT session / Codex auth | web session JSON、含 `tokens` 的 `auth.json` |
+| OAuth / API Key | 通用 token JSON、`sk-...` / `sk-proj-...`、`.env` |
+| 代理配置 | `base_url + api_key`、Bearer Header、Cookie/Header 文本 |
+| sub2api | 单账号对象或 `{ accounts: [...] }` |
+| 多账号 | 纯数组、`data` / `items` / `tokens` 包装数组；依次选取实际数组，忽略非数组的同名元数据；可混合以上格式 |
+
+输出包括 Codex auth、OAuth、sub2api、`.env`、OpenAI-compatible JSON、LiteLLM YAML、One API / New API、Cherry Studio、Chatbox、LobeChat、cURL、VSCode REST Client `.http` 及识别报告。平台模板属于配置草稿，需按目标软件版本核对字段。
+
+LiteLLM 的动态字段按 YAML 字符串编码，避免账号名、密钥被解释为注释或其他类型。cURL 草稿使用 POSIX shell 语法，对 URL 和已有凭据进行字面量引用；多行账号名仍保持为注释，只有缺失凭据时的 `$OPENAI_API_KEY` 占位会展开环境变量，不应直接作为 PowerShell 脚本运行。
+
+单个 Codex auth 默认选择第一个 OAuth 账号；多账号使用批量数组、文件包 JSON 或 ZIP。ZIP 中 `outputs/` 保存各格式结果，账号子目录保存拆分文件；ZIP 在浏览器内存生成，不创建工具临时文件。 文件名使用 UTF-8，并在本地文件头及中央目录显式标记，保留中文和其他 Unicode 账号名。
+
+### 辅助功能
+
+| 功能 | 作用与限制 |
+| --- | --- |
+| 识别报告 | 展示账号类型、身份字段、token 是否存在、有效期及重复提示；评分只基于输入字段，不验证服务端可用性 |
+| JWT 解码 | 查看 token payload；只解码、不验签，不证明 token 真实或仍然有效 |
+| 规则编辑器 | 将特殊字段名映射到标准名，例如 `{"token":"access_token","mail":"email"}`；仅使用规则自有字段，未映射字段保留，`__proto__` 等名称作为普通数据键；仅适用于可解析 JSON |
+| 字段补全 | 修改 name、email、account_id、user_id、base_url、plan 后重新生成输出 |
+| 加密账号库 | 用密码导出/导入 vault 文件，使用 PBKDF2-SHA256（150000 次）和 AES-GCM；依赖浏览器 Web Crypto；大密文分块编码，按点击导出时的账号快照生成文件；无效导入保留当前转换，不自动保存 |
+| 离线自检 | 展示工具的网络/存储设计说明；不是动态网络监测或对浏览器扩展的检查 |
+
+导入文件或解密期间，清空、编辑输入、重新转换或选择新文件会使旧导入失效，不让较晚完成的旧请求覆盖当前输入。导出则保留点击时的账号快照，后续清空不会改变本次已选择的导出内容。
+
+### 凭据与兼容限制
+
+- **普通输出的“预览脱敏”不改变复制或下载内容，也不覆盖 JWT 面板。** JWT 面板会显示身份等 payload 字段。不要把真实输入、输出、报告、截图或 vault 密码提交到仓库或发送给他人。
+- ChatGPT web session 通常没有真正的 OAuth `refresh_token`；格式转换不能生成续期能力，`sessionToken` 也不能替代 `refresh_token`。
+- API Key 不能转换为 OAuth 登录。缺失 token、过期、MFA、风控或工作区限制仍可能导致导入/续期失败；本工具不联网验证或刷新账号。
+- 自动识别和重复检测属于提示，不应据此删除真实账号。导入 Codex Portable 时遵循主项目的认证流程，不直接覆盖活动凭据。
+- 浏览器下载、剪贴板、扩展及系统本身有各自的数据行为；工具离线不等于这些外部组件也没有访问数据。
+
+
+预览脱敏按导入账号的实际凭据值处理，复制与下载仍包含完整凭据。dotenv 输出会引用特殊字符；含换行、NUL 或无法一致引用的值会提示使用 JSON，避免生成失真的配置。

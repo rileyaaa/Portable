@@ -57,7 +57,7 @@ ALLOWED = frozenset(
     set(UPSTREAM) | {
         "codex-package.json", "tool/runtime-manifest.json",
         "run-codex.ps1", "env.ps1", "login-json.ps1",
-        "README.md", "DEVELOPMENT.md", "tool/工具更新说明.md",
+        "README.md", "DEVELOPMENT.md",
         "tests/test_runtime_preflight.ps1",
         "tool/licenses/codex/LICENSE", "tool/licenses/codex/NOTICE",
     } | set(MODE_LAUNCHERS) | set(MODE_ENVS)
@@ -477,29 +477,6 @@ def compile_updates(repo: Path, archive: Path, plan: dict) -> dict[str, bytes]:
         ("当前为 " + plan["version"] + "；运行组件的查找顺序须经发布前兼容检查确认").encode("utf-8"),
         "README runtime lookup status")
     result["README.md"] = readme
-    tool = read_safe(repo, "tool/工具更新说明.md")
-    tool = replace_once(tool,
-        ("已配套安装 " + old_version + " Windows x64").encode("utf-8"),
-        ("已配套安装 " + plan["version"] + " Windows x64").encode("utf-8"),
-        "tool status")
-    tool = replace_once(tool,
-        ("[固定 release](https://github.com/openai/codex/releases/tag/rust-v" +
-         old_version + ")").encode("utf-8"),
-        ("[固定 release](https://github.com/openai/codex/releases/tag/rust-v" +
-         plan["version"] + ")").encode("utf-8"), "tool fixed release link")
-    tool = replace_once(tool,
-        ("取自官方 " + chr(96) + "rust-v" + old_version + chr(96) + " 标签的同名文件").encode("utf-8"),
-        ("取自官方 " + chr(96) + "rust-v" + plan["version"] + chr(96) + " 标签的同名文件").encode("utf-8"),
-        "tool license provenance")
-    example_pattern = (rb"python -B tool/package-release\.py --version v" +
-                       VERSION_PATTERN.encode("ascii") + rb"-portable\.\d+")
-    old_example = re.search(example_pattern, tool)
-    require(old_example is not None, "Missing unique package invocation")
-    require(len(re.findall(example_pattern, tool)) == 1,
-            "Ambiguous package version example")
-    tool = tool.replace(old_example.group(), (
-        "python -B tool/package-release.py --version v" + plan["version"] + "-portable.1").encode(), 1)
-    result["tool/工具更新说明.md"] = tool
     development = read_safe(repo, "DEVELOPMENT.md")
     changelog_date = os.environ.get("UPGRADE_CHANGELOG_DATE")
     if changelog_date is None:

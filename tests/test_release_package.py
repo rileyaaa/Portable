@@ -17,9 +17,7 @@ spec = importlib.util.spec_from_file_location("portable_release", ROOT / "tool/p
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 CONVERTER = "Version_History/AI account format conversion/"
-PROJECT_DOCS = {
-    "README.md", "tool/工具更新说明.md", CONVERTER + "README.md",
-}
+PROJECT_DOCS = {"README.md"}
 MODE_COPIES = {
     f"Version_History/{mode}专用包-{script}.ps1"
     for mode in ("YOLO mode", "常用模式") for script in ("env", "run-codex")

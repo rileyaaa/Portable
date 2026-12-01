@@ -3,7 +3,11 @@ const path=require('path');
 const vm=require('vm');
 const root=path.resolve(__dirname, '..');
 process.chdir(root);
-const textFiles=['index.html','README.md','app/app.js','app/converter.js','app/style.css','test/smoke.js'];
+const readme=fs.readFileSync('../../README.md','utf8');
+const sections=readme.split(/^## AI 账号格式转换器\r?$/m);
+if(sections.length!==2) throw new Error('Missing or duplicate converter documentation section');
+const converterDoc=sections[1].split(/^## /m)[0];
+const textFiles=['index.html','../../README.md','app/app.js','app/converter.js','app/style.css','test/smoke.js'];
 const q3='?'.repeat(3), oldKey='token_'+'hint';
 const badPatterns=[
   {name:'mojibake_question_triplet', re:new RegExp('\\'+q3.split('').join('\\'))},
@@ -19,7 +23,7 @@ const badPatterns=[
 ];
 let ok=true;
 for (const f of textFiles) {
-  const s=fs.readFileSync(f,'utf8');
+  const s=f==='../../README.md'?converterDoc:fs.readFileSync(f,'utf8');
   for (const p of badPatterns) {
     if (p.re.test(s)) { console.error(`[BAD_SOURCE] ${f}: ${p.name}`); ok=false; }
   }

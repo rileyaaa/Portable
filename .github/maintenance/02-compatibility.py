@@ -205,7 +205,7 @@ def source_check(root: Path) -> dict:
     workflow_dir = root / ".github/workflows"
     if workflow_dir.exists():
         check(workflow_dir.is_dir() and not workflow_dir.is_symlink() and
-              {item.name for item in workflow_dir.iterdir()} == {"release.yml", "import-round12.yml"} and
+              {item.name for item in workflow_dir.iterdir()} == {"release.yml"} and
               (workflow_dir / "release.yml").is_file(),
               "Unexpected GitHub Actions workflows on main")
 
@@ -216,7 +216,9 @@ def source_check(root: Path) -> dict:
     automation = txt(root, "tool/automation/portable-automation.ps1")
     versions = json.loads(txt(root, "tool/automation/versions.json"))
     browser = versions.get("browser", {})
-    check(versions.get("platform") == "win32-x64" and
+    check(versions.get("schemaVersion") == 2 and
+          versions.get("mcpImplementation") == "playwright-core" and
+          versions.get("platform") == "win32-x64" and
           isinstance(versions.get("playwrightMcp"), str) and
           isinstance(versions.get("playwright"), str) and
           browser.get("engine") == "chromium" and
@@ -224,9 +226,8 @@ def source_check(root: Path) -> dict:
           browser.get("chromedriverRequired") is False and
           browser.get("payloadManifest") == "browser-manifest.json",
           "Pinned Playwright MCP/browser inventory changed")
-    check(isinstance(browser.get("executable"), str) and
-          browser["executable"].startswith("browsers/") and
-          ".." not in browser["executable"].split("/"),
+    check(browser.get("payloadDirectory") == "b01" and
+          browser.get("executable") == "b01/chrome.exe",
           "Unsafe Chromium executable path in pinned inventory")
     for name in ("PLAYWRIGHT_BROWSERS_PATH", "PLAYWRIGHT_SKIP_BROWSER_GC",
                  "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD"):
@@ -243,13 +244,11 @@ def source_check(root: Path) -> dict:
     regular(root / "tool/python/python.exe")
     regular(root / "tool/node/node.exe")
     regular(root / "tool/automation/browser-manifest.json")
-    regular(root / "tool/automation" / browser["executable"])
+    regular(root / browser["executable"])
     print("02_TOOL_BROWSER_ENVIRONMENT_STATIC_REFERENCES=PASS "
           "mcp=" + versions["playwrightMcp"] + " browser=" + browser["version"])
     check("当前主客户端与 Code Mode Host 均为官方 **" + version + "**" in
           txt(root, "README.md"), "README current runtime version is stale")
-    check("已配套安装 " + version + " Windows x64" in
-          txt(root, "tool/工具更新说明.md"), "Tool runtime version is stale")
     print("02_LOCAL_ONLY_RUNTIME_IDENTITY=PASS")
     print("02_VERSION_LAUNCHER_LOGIN_AND_MODE_COPIES=PASS")
     print("02_MANAGED_VARIABLES=PASS count=" + str(len(assigned)) +
