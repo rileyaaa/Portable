@@ -8,7 +8,15 @@ import re
 import stat
 import struct
 import urllib.request
+from urllib.parse import urlsplit
 import zipfile
+
+
+# Physical layout is independent of the upstream ZIP's chrome-win64/ prefix.
+# This exact shallow directory was proven on the 169-character relocated root.
+PAYLOAD_DIRECTORY = "b01"
+PAYLOAD_PREFIX = PAYLOAD_DIRECTORY + "/"
+ARCHIVE_PREFIX = "chrome-win64/"
 
 
 def checked(root, path, *, directory=False, missing=False):
@@ -64,42 +72,67 @@ def load_manifest(root):
     version, revision = browser["version"], browser["revision"]
     if (not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", version) or
             not re.fullmatch(r"\d+", revision) or
-            manifest["schemaVersion"] != 1 or manifest["platform"] != "win32-x64" or
+            versions["schemaVersion"] != 2 or manifest["schemaVersion"] != 2 or
+            browser.get("payloadDirectory") != PAYLOAD_DIRECTORY or
+            manifest.get("payloadDirectory") != PAYLOAD_DIRECTORY or
+            manifest["platform"] != "win32-x64" or
             manifest["browserVersion"] != version or manifest["revision"] != revision):
         raise ValueError("Browser version lock mismatch")
     archive = manifest["archive"]
     official = f"https://storage.googleapis.com/chrome-for-testing-public/{version}/win64/chrome-win64.zip"
+    source = f"https://cdn.playwright.dev/builds/cft/{version}/win64/chrome-win64.zip"
+    if browser.get("revisionSource") == "chrome-for-testing":
+        if browser.get("channel") != "stable" or browser.get("downloadUrl") != official:
+            raise ValueError("Invalid stable Chrome for Testing identity")
+        source = official
+    elif browser.get("revisionSource") is not None or browser.get("channel") is not None:
+        raise ValueError("Unknown browser revision source")
     if (archive["resolvedUrl"] != official or
-            archive["sourceUrl"] != f"https://cdn.playwright.dev/builds/cft/{version}/win64/chrome-win64.zip" or
+            archive["sourceUrl"] != source or
             not re.fullmatch(r"[a-f0-9]{64}", archive["sha256"]) or
             not isinstance(archive["size"], int) or not 0 < archive["size"] <= 1024**3):
         raise ValueError("Invalid pinned browser archive")
-    prefix = f"tool/automation/browsers/chromium-{revision}/"
-    if browser["executable"] != f"browsers/chromium-{revision}/chrome-win64/chrome.exe":
+    prefix = PAYLOAD_PREFIX
+    if browser["executable"] != prefix + "chrome.exe":
         raise ValueError("Unexpected browser executable")
     entries = {}
     for name, item in manifest["files"].items():
         if not name.startswith(prefix):
             raise ValueError("Browser inventory outside pinned revision")
         relative = name[len(prefix):]
-        archive_name(relative)
+        archive_name(ARCHIVE_PREFIX + relative)
         if (relative.casefold() in entries or not re.fullmatch(r"[a-f0-9]{64}", item["sha256"]) or
                 not isinstance(item["size"], int) or item["size"] < 0):
             raise ValueError("Invalid browser inventory entry")
         entries[relative.casefold()] = relative
     if (manifest["fileCount"] != len(entries) or
             manifest["uncompressedBytes"] != sum(x["size"] for x in manifest["files"].values()) or
-            prefix + "chrome-win64/chrome.exe" not in manifest["files"]):
+            prefix + "chrome.exe" not in manifest["files"]):
         raise ValueError("Invalid browser inventory totals")
     return manifest, prefix
 
 
 def verify_payload(root, manifest):
+    root = Path(root).absolute()
+    revision = checked(root, root / PAYLOAD_DIRECTORY, directory=True)
+    actual = set()
+    pending = [revision]
+    while pending:
+        directory = checked(root, pending.pop(), directory=True)
+        for entry in directory.iterdir():
+            # Reuse the existing link/reparse and single-link file guards.
+            info = entry.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(checked(root, entry, directory=True))
+            else:
+                actual.add(checked(root, entry).relative_to(root).as_posix())
+    if actual != set(manifest["files"]):
+        raise ValueError("Pinned browser payload inventory differs")
     for name, item in manifest["files"].items():
         target = checked(root, root / name)
         if target.stat().st_size != item["size"] or digest(target) != item["sha256"]:
             raise ValueError("Pinned browser payload has changed: " + name)
-    executable = root / f"tool/automation/browsers/chromium-{manifest['revision']}/chrome-win64/chrome.exe"
+    executable = checked(root, root / PAYLOAD_DIRECTORY / "chrome.exe")
     with executable.open("rb") as stream:
         if stream.read(2) != b"MZ":
             raise ValueError("Browser is not a Windows executable")
@@ -109,12 +142,47 @@ def verify_payload(root, manifest):
             raise ValueError("Browser is not Windows x64")
 
 
+def payload_state(root, manifest, prefix):
+    if prefix != PAYLOAD_PREFIX:
+        raise ValueError("Unexpected browser payload directory")
+    destination = checked(root, root / prefix, directory=True, missing=True)
+    if not destination.exists():
+        return "missing"
+    try:
+        verify_payload(root, manifest)
+    except (FileNotFoundError, ValueError, struct.error):
+        # Never install over an existing revision, even when only the EXE is missing.
+        return "incomplete"
+    return "verified"
+
+
+def report_payload_state(manifest, state):
+    revision_path = f"{PAYLOAD_DIRECTORY} (revision {manifest['revision']})"
+    actions = {
+        "missing": f"Pinned revision directory {revision_path} is missing; rerun with -Install.",
+        "incomplete": f"Existing pinned revision {revision_path} is incomplete or changed; restore the same version from a verified package. Do not remove the browser profile.",
+        "verified": f"Pinned browser files verified in {revision_path}.",
+    }
+    print(json.dumps({"verified": state == "verified", "state": state,
+                      "version": manifest["browserVersion"], "files": manifest["fileCount"],
+                      "action": actions[state]}))
+    return 0 if state == "verified" else 1
+
+
 def extract_archive(root, archive, stage, manifest, prefix):
     checked(root, archive)
     checked(root, stage, directory=True)
     if archive.stat().st_size != manifest["archive"]["size"] or digest(archive) != manifest["archive"]["sha256"]:
         raise ValueError("Pinned browser archive digest differs")
-    expected = {name[len(prefix):]: item for name, item in manifest["files"].items()}
+    if prefix != PAYLOAD_PREFIX:
+        raise ValueError("Unexpected browser payload directory")
+    expected = {}
+    for name, record in manifest["files"].items():
+        if not name.startswith(prefix):
+            raise ValueError("Browser inventory outside pinned payload")
+        archive_member = ARCHIVE_PREFIX + name[len(prefix):]
+        archive_name(archive_member)
+        expected[archive_member] = record
     with zipfile.ZipFile(archive) as source:
         seen = set()
         for item in source.infolist():
@@ -127,7 +195,7 @@ def extract_archive(root, archive, stage, manifest, prefix):
         if seen != {name.casefold() for name in expected}:
             raise ValueError("Browser archive is incomplete")
         for item in source.infolist():
-            target = checked(root, stage.joinpath(*archive_name(item.filename)), missing=True)
+            target = checked(root, stage.joinpath(*archive_name(item.filename)[1:]), missing=True)
             checked(root, target.parent, directory=True, missing=True).mkdir(parents=True, exist_ok=True)
             checked(root, target, missing=True)
             checksum = hashlib.sha256()
@@ -152,6 +220,17 @@ def download_archive(root, session, manifest):
     # Explicit proxy mapping prevents urllib from consulting the host Windows registry.
     proxies = {name: os.environ.get(name + "_proxy") or os.environ.get(name.upper() + "_PROXY")
                for name in ("http", "https", "no")}
+    all_proxy = os.environ.get("all_proxy") or os.environ.get("ALL_PROXY")
+    if proxies["http"] or proxies["https"] or all_proxy:
+        # The launcher already supplies an HTTP CONNECT bridge for SOCKS.
+        # urllib does not honor ALL_PROXY; without HTTPS_PROXY it would go
+        # direct. Never silently replace the explicitly selected transport.
+        proxy = urlsplit(proxies["https"] or "")
+        if proxy.scheme != "http" or not proxy.hostname:
+            raise ValueError("Pinned browser download requires the configured HTTP proxy/bridge")
+        # NO_PROXY must not silently bypass an explicitly selected download route.
+        if urllib.request.proxy_bypass_environment(urlsplit(manifest["archive"]["resolvedUrl"]).netloc):
+            raise ValueError("NO_PROXY conflicts with the configured browser download proxy/bridge")
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({k: v for k, v in proxies.items() if v}),
         _RejectBrowserDownloadRedirect())
@@ -183,9 +262,7 @@ def main():
     manifest, prefix = load_manifest(root)
     destination = checked(root, root / prefix, directory=True, missing=True)
     if options.check or not options.install or destination.exists():
-        verify_payload(root, manifest)
-        print(json.dumps({"verified": True, "version": manifest["browserVersion"], "files": manifest["fileCount"]}))
-        return
+        return report_payload_state(manifest, payload_state(root, manifest, prefix))
     if os.name != "nt":
         raise ValueError("Install the Windows x64 browser from Windows x64")
     if options.session is None:
@@ -208,7 +285,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        raise SystemExit(main())
     except Exception as error:
         # Network exceptions may contain proxy credentials; callers receive a bounded error.
         raise SystemExit("Pinned browser installation/check failed (" + type(error).__name__ + ").")

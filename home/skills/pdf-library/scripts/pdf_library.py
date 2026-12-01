@@ -266,7 +266,7 @@ def _scratch_directory(parent: Path, prefix: str):
         shutil.rmtree(staging)
 
 
-def _database(library: Path, *, create=False):
+def _database(library: Path, *, create=False, validate_outputs=False):
     library = checked(library)
     db = checked(library / "_index.sqlite3")
     for suffix in ("-journal", "-wal", "-shm"):
@@ -291,38 +291,50 @@ def _database(library: Path, *, create=False):
                     raise ValueError("Not a PDF library database")
                 if identity == 0 and probe.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]:
                     raise ValueError("Refusing an unrelated SQLite database")
+                if validate_outputs and identity == APPLICATION_ID:
+                    # Validate the replayed private snapshot before opening the
+                    # original read/write or changing its persistent journal.
+                    # An edited output must leave DB, WAL and SHM bytes intact.
+                    probe.row_factory = sqlite3.Row
+                    for row in probe.execute("SELECT document,output_sha FROM documents"):
+                        _check_owned_output(library, row)
     connection = sqlite3.connect(db) if create else \
         sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA temp_store=MEMORY")
-    identity = connection.execute("PRAGMA application_id").fetchone()[0]
-    if identity not in ((0, APPLICATION_ID) if create else (APPLICATION_ID,)):
-        connection.close()
-        raise ValueError("Not a PDF library database")
-    if not create:
-        connection.execute("PRAGMA query_only=ON")
+    try:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA temp_store=MEMORY")
+        identity = connection.execute("PRAGMA application_id").fetchone()[0]
+        if identity not in ((0, APPLICATION_ID) if create else (APPLICATION_ID,)):
+            raise ValueError("Not a PDF library database")
+        if not create:
+            connection.execute("PRAGMA query_only=ON")
+            return connection
+        # Establish ownership before any persistent PRAGMA. Views and other schema
+        # objects also identify a nonempty, unowned database; do not adopt it.
+        if identity == 0 and connection.execute(
+            "SELECT count(*) FROM sqlite_master"
+        ).fetchone()[0]:
+            raise ValueError("Refusing an unrelated SQLite database")
+        connection.execute("PRAGMA journal_mode=DELETE")
+        # Even assigning the same application_id changes SQLite header counters.
+        # Initialization must not rewrite an already-owned database on every open.
+        if identity == 0:
+            connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
+        connection.executescript("""
+            CREATE TABLE IF NOT EXISTS documents(
+                document TEXT PRIMARY KEY, source_sha TEXT NOT NULL,
+                output_sha TEXT NOT NULL, signature TEXT NOT NULL, pages INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS pages(
+                document TEXT NOT NULL, page INTEGER NOT NULL, markdown TEXT NOT NULL,
+                text_total INTEGER, text_matched INTEGER, code_total INTEGER, code_matched INTEGER,
+                ocr_status TEXT, ocr_reason TEXT, images INTEGER, supplement_lines INTEGER,
+                PRIMARY KEY(document,page));
+        """)
+        connection.commit()
         return connection
-    # Establish ownership before any persistent PRAGMA. Views and other schema
-    # objects also identify a nonempty, unowned database; do not adopt it.
-    if identity == 0 and connection.execute(
-        "SELECT count(*) FROM sqlite_master"
-    ).fetchone()[0]:
+    except BaseException:
         connection.close()
-        raise ValueError("Refusing an unrelated SQLite database")
-    connection.execute("PRAGMA journal_mode=DELETE")
-    connection.executescript(f"""
-        PRAGMA application_id={APPLICATION_ID};
-        CREATE TABLE IF NOT EXISTS documents(
-            document TEXT PRIMARY KEY, source_sha TEXT NOT NULL,
-            output_sha TEXT NOT NULL, signature TEXT NOT NULL, pages INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS pages(
-            document TEXT NOT NULL, page INTEGER NOT NULL, markdown TEXT NOT NULL,
-            text_total INTEGER, text_matched INTEGER, code_total INTEGER, code_matched INTEGER,
-            ocr_status TEXT, ocr_reason TEXT, images INTEGER, supplement_lines INTEGER,
-            PRIMARY KEY(document,page));
-    """)
-    connection.commit()
-    return connection
+        raise
 
 
 def _dependencies():
@@ -503,7 +515,7 @@ def build_library(input_path: Path, library_path: Path, *, ocr="none",
     items = _pdfs(source)
     pymupdf, formatter = _dependencies()
     signature = json.dumps([SCHEMA, pymupdf.VersionBind, formatter.__version__, ocr, language])
-    connection = _database(library, create=True)
+    connection = _database(library, create=True, validate_outputs=True)
     reused = removed = 0
     try:
         old = {row["document"]: row for row in connection.execute("SELECT * FROM documents")}

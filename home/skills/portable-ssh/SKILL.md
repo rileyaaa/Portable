@@ -64,6 +64,8 @@ $sshTool = Join-Path $root 'tool\portable-ssh.py'
 & $python -B $sshTool put --task-authorized --host example.test --user dbuser --key id_ed25519 --ask-passphrase --local script.sql --remote /tmp/script.sql
 ~~~
 
+`--timeout`（默认 30 秒）限制连接/认证阶段的既有超时，以及认证后本次命令或 SFTP 网络操作的总时限（包含通道、子系统确认和传输）。超时会关闭本任务的连接；本地下载不得提交不完整文件。上传超时后远端状态可能不确定，应检查后再决定是否重试，不能声称远端已回滚。
+
 SFTP 默认拒绝覆盖已有目的文件；确需覆盖必须明确使用 --overwrite。私钥口令通过终端交互输入，不在命令行、环境变量或报告内保存。无法安全交互时说明限制，不能自行改成空口令或泄露口令。
 
 远端执行、上传与下载属于真实网络操作，不能将用户对某个服务器的访问授权泛化到其他主机。不要自动扫描地址或批量登录。真实联网功能测试使用用户明确授权的目标；回归测试优先离线 mock 和本地临时 SSH/SFTP 服务。

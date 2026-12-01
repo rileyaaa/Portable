@@ -1,5 +1,7 @@
 @echo off
 setlocal DisableDelayedExpansion
+rem Inherited ERRORLEVEL must not shadow the actual child exit code.
+set "ERRORLEVEL="
 set "CODEX_REPARSE_TARGET=%~dp0."
 call :RejectReparse
 if errorlevel 1 (
@@ -53,6 +55,7 @@ set "PIP_CACHE_DIR=%~dp0cache\pip"
 set "PYTHONUSERBASE=%~dp0cache\python-userbase"
 set "PYTHONPYCACHEPREFIX=%~dp0cache\pycache"
 set "PYTHONDONTWRITEBYTECODE=1"
+set "PYTHONNOUSERSITE=1"
 set "NPM_CONFIG_CACHE=%~dp0cache\npm"
 set "NPM_CONFIG_PREFIX=%~dp0cache\npm-prefix"
 set "NPM_CONFIG_GLOBALCONFIG=%~dp0cache\npm\global.npmrc"

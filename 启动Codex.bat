@@ -1,5 +1,7 @@
 @echo off
 setlocal DisableDelayedExpansion
+rem Inherited ERRORLEVEL must not shadow the actual child exit code.
+set "ERRORLEVEL="
 set "CODEX_PORTABLE_MAINTENANCE_LAUNCHER="
 set "CODEX_REPARSE_TARGET=%~dp0."
 call :RejectReparse
@@ -44,7 +46,8 @@ set "TMP=%~dp0tmp"
 set "TMPDIR=%~dp0tmp"
 set "POWERSHELL_TELEMETRY_OPTOUT=1"
 set "PSModuleAnalysisCachePath=%~dp0localappdata\Microsoft\Windows\PowerShell\ModuleAnalysisCache"
-set "PSModulePath=%~dp0cache\powershell\modules;%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules"
+rem WinPS5.1 startup: do not trigger AllUsers insertion by including PSHOME.
+set "PSModulePath=%~dp0cache\powershell\modules"
 set "XDG_CACHE_HOME=%~dp0cache"
 set "XDG_CONFIG_HOME=%~dp0appdata"
 set "XDG_DATA_HOME=%~dp0localappdata"
@@ -54,6 +57,7 @@ set "PIP_CACHE_DIR=%~dp0cache\pip"
 set "PYTHONUSERBASE=%~dp0cache\python-userbase"
 set "PYTHONPYCACHEPREFIX=%~dp0cache\pycache"
 set "PYTHONDONTWRITEBYTECODE=1"
+set "PYTHONNOUSERSITE=1"
 set "NPM_CONFIG_CACHE=%~dp0cache\npm"
 set "NPM_CONFIG_PREFIX=%~dp0cache\npm-prefix"
 set "NPM_CONFIG_GLOBALCONFIG=%~dp0cache\npm\global.npmrc"
@@ -80,7 +84,7 @@ set "_CODEX_BOOTSTRAP_ROOT=%~dp0."
 set "_CODEX_BOOTSTRAP_ENTRYDIR=%~dp0."
 set "_CODEX_BOOTSTRAP_CODE1=%~dp0run-codex.ps1"
 set "_CODEX_BOOTSTRAP_CODE2="
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; try { function Check([string]$p,[bool]$file) { $p=[IO.Path]::GetFullPath($p); if($p -notmatch '^[A-Za-z]:\\' -or $p.Substring(2).Contains(':')){throw 'path'}; $leaf=$true; $c=$p; while($c){$i=Get-Item -LiteralPath $c -Force -ErrorAction Stop; if(($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'}; if($leaf -and $file){if($i.PSIsContainer -or $null -eq $i.PSObject.Properties['LinkType'] -or [string]$i.LinkType -eq 'HardLink' -or ([string]$i.Mode).Contains('l')){throw 'file'}}elseif(-not $i.PSIsContainer){throw 'parent'}; $leaf=$false; $c=[IO.Path]::GetDirectoryName($c.TrimEnd('\'))}; return $p }; $r=Check $env:_CODEX_BOOTSTRAP_ROOT $false; $r=$r.TrimEnd('\'); $e=Check $env:_CODEX_BOOTSTRAP_ENTRYDIR $false; $cwd=Check ([Environment]::CurrentDirectory) $false; if(-not ($cwd.Equals($r,[StringComparison]::OrdinalIgnoreCase) -or $cwd.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase))){throw 'cwd'}; foreach($raw in @($env:_CODEX_BOOTSTRAP_CODE1,$env:_CODEX_BOOTSTRAP_CODE2)){if($raw){$p=Check $raw $true; if(-not $p.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'boundary'}}}; exit 0 } catch { [Console]::Error.WriteLine('Safety stop: unsafe package/code/cwd; target NOT EXECUTED.'); exit 3 }"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$env:PSModulePath=$PSHOME+'\Modules'; $ErrorActionPreference='Stop'; try { function Check([string]$p,[bool]$file) { $p=[IO.Path]::GetFullPath($p); if($p -notmatch '^[A-Za-z]:\\' -or $p.Substring(2).Contains(':')){throw 'path'}; $leaf=$true; $c=$p; while($c){$i=Get-Item -LiteralPath $c -Force -ErrorAction Stop; if(($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'}; if($leaf -and $file){if($i.PSIsContainer -or $null -eq $i.PSObject.Properties['LinkType'] -or [string]$i.LinkType -eq 'HardLink' -or ([string]$i.Mode).Contains('l')){throw 'file'}}elseif(-not $i.PSIsContainer){throw 'parent'}; $leaf=$false; $c=[IO.Path]::GetDirectoryName($c.TrimEnd('\'))}; return $p }; $r=Check $env:_CODEX_BOOTSTRAP_ROOT $false; $r=$r.TrimEnd('\'); $e=Check $env:_CODEX_BOOTSTRAP_ENTRYDIR $false; $cwd=Check ([Environment]::CurrentDirectory) $false; if(-not ($cwd.Equals($r,[StringComparison]::OrdinalIgnoreCase) -or $cwd.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase))){throw 'cwd'}; foreach($raw in @($env:_CODEX_BOOTSTRAP_CODE1,$env:_CODEX_BOOTSTRAP_CODE2)){if($raw){$p=Check $raw $true; if(-not $p.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'boundary'}}}; exit 0 } catch { [Console]::Error.WriteLine('Safety stop: unsafe package/code/cwd; target NOT EXECUTED.'); exit 3 }"
 if errorlevel 1 exit /b 3
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0run-codex.ps1" %*
 set "CODEX_EXIT_CODE=%ERRORLEVEL%"

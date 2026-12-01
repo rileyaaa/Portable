@@ -35,6 +35,8 @@ home/codex-runtime-instructions.generated.md
 /home/.sandbox/
 /home/.sandbox-bin/
 /home/.sandbox-secrets/
+/home/.sandbox_migration
+/home/thread-writer-locks/.coordination.lock
 /home/tmp/
 /home/log/
 /home/sessions/

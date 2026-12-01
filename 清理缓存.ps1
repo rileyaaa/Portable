@@ -222,6 +222,8 @@ $PluginKeep = Join-Path $Root 'home\plugins\.keep'
 if (-not (Test-Path -LiteralPath $PluginKeep)) { New-Item -ItemType File -Force -Path $PluginKeep | Out-Null }
 
 $Protected = New-Object System.Collections.Generic.List[object]
+# Authorization rules are persistent policy, not cache, even under -CleanAll.
+[void]$Protected.Add([pscustomobject]@{Name='Rules'; Path=(Join-Path $Root 'home\rules')})
 if ($PreserveSkills) { $Protected.Add([pscustomobject]@{Name='Skills'; Path=(Join-Path $Root 'home\skills')}) | Out-Null }
 if ($PreserveWork) { $Protected.Add([pscustomobject]@{Name='work'; Path=(Join-Path $Root 'work')}) | Out-Null }
 if ($PreservePlugins) {

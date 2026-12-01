@@ -16,6 +16,27 @@ const allowedTools = new Set([
   'browser_evaluate', 'browser_generate_locator',
 ]);
 
+// Preserve the existing portable MCP surface when a stable upstream package
+// adds optional parameters. In particular, the service owns one persistent
+// context; isolatedContext must never create a second context through MCP.
+const disabledArguments = new Map([
+  ['browser_find', ['maxResults']],
+  ['browser_network_requests', ['all']],
+  ['browser_tabs', ['isolatedContext']],
+]);
+
+function legacyToolSchema(tool) {
+  const blocked = disabledArguments.get(tool.name);
+  const schema = tool.inputSchema;
+  if (!blocked || !schema?.properties || !blocked.some(key => Object.hasOwn(schema.properties, key)))
+    return tool;
+  if (blocked.some(key => schema.required?.includes(key)))
+    throw new Error('Incompatible required MCP argument');
+  const properties = {...schema.properties};
+  for (const key of blocked) delete properties[key];
+  return {...tool, inputSchema: {...schema, properties}};
+}
+
 function checkedPath(root, input, {directory = false, missing = false} = {}) {
   if (typeof input !== 'string' || !input || /(^|[\\/])\.\.([\\/]|$)/.test(input) || input.includes('\0'))
     throw new Error('Invalid package path');
@@ -205,6 +226,9 @@ function validateToolCall(workspace, params) {
   if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied))
     throw new Error('Tool arguments must be an object');
   const args = {...supplied};
+  for (const key of disabledArguments.get(params.name) ?? []) {
+    if (Object.hasOwn(args, key)) throw new Error('Argument is not enabled by the portable browser policy');
+  }
   // Upstream consumes _meta.cwd before schema parsing; never let it redirect
   // relative output after we have validated it against the selected workspace.
   delete args._meta;
@@ -234,6 +258,11 @@ class PolicyTransport {
       try {
         if (!message || message.jsonrpc !== '2.0') throw new Error('Invalid JSON-RPC message');
         const method = message.method;
+        const validId = typeof message.id === 'string' || Number.isSafeInteger(message.id);
+        if (['initialize', 'tools/list', 'tools/call', 'ping'].includes(method) && !validId)
+          throw new Error('MCP request requires a string or integer ID');
+        if (['notifications/initialized', 'notifications/cancelled'].includes(method) && message.id !== undefined)
+          throw new Error('MCP notification must not contain a request ID');
         if (method === 'initialize') {
           // Upstream otherwise trusts arbitrary roots supplied by the client.
           message = {...message, params: {...message.params, capabilities: {}}};
@@ -241,7 +270,6 @@ class PolicyTransport {
           const args = validateToolCall(this.workspace, message.params);
           message = {...message, params: {...message.params, arguments: args}};
         } else if (method === 'notifications/cancelled') {
-          if (message.id !== undefined) throw new Error('Cancellation must be a notification');
           const {requestId, reason} = message.params ?? {};
           if (this.pending.get(requestId) === 'initialize') return;
           if ((typeof requestId === 'string' || Number.isSafeInteger(requestId)) &&
@@ -275,7 +303,9 @@ class PolicyTransport {
         if (admitted) this.pending.delete(message.id);
         if (message?.id !== undefined)
           void Promise.resolve().then(() => this.inner.send({
-            jsonrpc: '2.0', id: message.id, error: {code: -32602, message: error.message},
+            jsonrpc: '2.0',
+            id: typeof message.id === 'string' || Number.isSafeInteger(message.id) ? message.id : null,
+            error: {code: -32602, message: error.message},
           })).catch(sendError => this.onerror?.(sendError));
       }
     };
@@ -290,7 +320,7 @@ class PolicyTransport {
       if (method === undefined) return;
       this.pending.delete(message.id);
       if (method === 'tools/list' && message.result?.tools)
-        message = {...message, result: {...message.result, tools: message.result.tools.filter(t => allowedTools.has(t.name))}};
+        message = {...message, result: {...message.result, tools: message.result.tools.filter(t => allowedTools.has(t.name)).map(legacyToolSchema)}};
     }
     return this.inner.send(message);
   }
@@ -315,7 +345,9 @@ async function main() {
   const dependencies = path.join(__dirname, 'playwright', 'node_modules');
   checkTree(root, dependencies);
   process.chdir(workspace);
-  const {createConnection} = require('./playwright/node_modules/@playwright/mcp');
+  // The existing standalone MCP package is a thin re-export of this API.
+  // Keep the same policy transport and owned context for stable Playwright.
+  const {tools: {createConnection}} = require('./playwright/node_modules/playwright-core/lib/coreBundle');
   const {chromium} = require('./playwright/node_modules/playwright');
   const owner = createBrowserOwner(chromium, browser, () => checkBrowserTrees(root, executable));
   const {StdioServerTransport} = require('./playwright/node_modules/playwright-core/lib/utilsBundle');

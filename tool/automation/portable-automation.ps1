@@ -24,7 +24,7 @@ function Assert-AutomationPath {
         throw 'UNC, device paths and alternate data streams are not supported.'
     }
     # Inspect all ancestors, including those above the package root.
-    $ancestors = New-Object System.Collections.Stack
+    $ancestors = [System.Collections.Stack]::new()
     $cursor = $full
     while ($cursor) {
         $ancestors.Push($cursor)
@@ -77,7 +77,7 @@ function Assert-AutomationTree {
     $full = Assert-AutomationPath -Root $Root -Path $Path -Directory
     # Validate each child before descending. Recursive enumeration can cross a
     # junction before the caller gets a chance to inspect its attributes.
-    $directories = New-Object System.Collections.Stack
+    $directories = [System.Collections.Stack]::new()
     $directories.Push($full)
     while ($directories.Count -gt 0) {
         $current = $directories.Pop()
@@ -137,8 +137,10 @@ function New-AutomationStartInfo {
     param(
         [string]$Root, [string]$FilePath, [string]$WorkingDirectory,
         [string[]]$Arguments, [string]$SessionDirectory, [switch]$CaptureOutput,
-        [switch]$WindowsPowerShell
+        [switch]$WindowsPowerShell,
+        [switch]$WindowsPowerShell7
     )
+    if ($WindowsPowerShell -and $WindowsPowerShell7) { throw 'Select exactly one PowerShell engine.' }
     [void](Assert-AutomationPath -Root $Root -Path $WorkingDirectory -Directory)
     [void](Assert-AutomationPath -Root $Root -Path $SessionDirectory -Directory)
     # The real OS Windows directory, not an inherited SystemRoot/ComSpec.
@@ -152,6 +154,12 @@ function New-AutomationStartInfo {
         # Windows PowerShell is an OS facility, not a third-party host fallback.
         $trusted = Join-Path $windowsFolder 'System32\WindowsPowerShell\v1.0\powershell.exe'
         if ($FilePath -cne $trusted -or -not [IO.File]::Exists($trusted)) { throw 'Only built-in Windows PowerShell is permitted.' }
+    } elseif ($WindowsPowerShell7) {
+        # Existing installed stable PS7 only; no PATH, alternate shell, or installation.
+        $engineDir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'PowerShell\7'
+        $trusted = Join-Path $engineDir 'pwsh.exe'
+        if ($FilePath -ine $trusted) { throw 'Only the installed stable PowerShell 7 path is permitted.' }
+        [void](Assert-AutomationPath -Root $engineDir -Path $trusted)
     } else {
         [void](Assert-AutomationPath -Root $Root -Path $FilePath)
     }

@@ -14,7 +14,7 @@ description: Use for an explicitly requested browser task, including opening and
 - 交互探索可使用下面的受限 MCP 入口，维持同一浏览器上下文。它屏蔽上游任意 Node 执行、文件上传、安装和配置工具；页面 JavaScript 仍可改变页面或发送网络请求，应只用于本次任务。
 - 性能与进一步诊断复用同一套 Playwright：读取页面 Performance API、控制台和网络信息；确需底层诊断时在授权的任务脚本中使用 `context.newCDPSession(page)` 连接本次启动的同一 Chromium。不要为此增加第二套浏览器或 Chrome DevTools MCP，也不自动发现日常 Chrome 的调试端口。
 
-上述方案都免去 ChromeDriver 版本配对，但 Playwright 与浏览器仍有兼容关系。默认使用依赖指定的完整浏览器版本，共同更新并测试；任意更新一个 Chrome 仍不能保证兼容。
+上述方案都免去 ChromeDriver 版本配对，但 Playwright 与浏览器仍有兼容关系。默认使用 versions.json 固定且实际验证的正式浏览器组合，共同更新并测试；任意更新一个 Chrome 仍不能保证兼容。
 
 ## 便携入口
 
@@ -34,7 +34,7 @@ description: Use for an explicitly requested browser task, including opening and
 command = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
 args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'D:\Codex\tool\automation\start-browser.ps1', '-TaskAuthorized', '-Workspace', 'work\browser-debug']
 cwd = 'D:\Codex\work'
-env_vars = ['CODEX_INSTALL_DIR', 'CODEX_HOME', 'CODEX_PROXY_ENABLED', 'CODEX_PROXY_FOR_SUBPROCESS', 'CODEX_SANDBOX_NETWORK_ACCESS', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']
+env_vars = ['CODEX_INSTALL_DIR', 'CODEX_HOME', 'CODEX_PROXY_ENABLED', 'CODEX_PROXY_FOR_SUBPROCESS', 'CODEX_SANDBOX_NETWORK_ACCESS', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'PSModuleAnalysisCachePath', 'LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'HOME', 'TEMP', 'TMP']
 startup_timeout_sec = 120
 tool_timeout_sec = 120
 supports_parallel_tool_calls = false
@@ -42,7 +42,7 @@ supports_parallel_tool_calls = false
 
 交互式会话仍遵循本次批准策略；非交互 `codex exec` 无法等待交互审批，工具已列出也可能被拒绝。只有用户已明确批准具体 MCP 工具的非交互调用时，才按上游 MCP 工具审批配置显式设置所需授权；不要因此全局预批准或关闭沙箱。
 
-这些环境变量用于现有子进程代理判断；只转发启动器已设置的值，不在 MCP 配置保存代理认证信息，不扩大默认沙箱可写范围。MCP 是宿主侧进程，须维持原有明确授权边界。浏览器调用 `browser_close` 关闭 Chromium 并保留 profile；结束 stdio 会话后才释放互斥锁，切换到任务脚本或清理缓存前需结束该会话。
+这些环境变量用于现有子进程代理判断以及外层 PowerShell 启动时的包内缓存与临时目录隔离；只转发启动器已设置且指向当前包的运行目录及已授权代理值，不在 MCP 配置保存代理认证信息，不扩大默认沙箱可写范围。MCP 是宿主侧进程，须维持原有明确授权边界。浏览器调用 `browser_close` 关闭 Chromium 并保留 profile；结束 stdio 会话后才释放互斥锁，切换到任务脚本或清理缓存前需结束该会话。
 
 浏览器根据获准转发的代理显式设置 Playwright HTTP/SOCKS5 代理；已明确启用子进程代理但缺少地址时拒绝启动，避免意外直连；未选子进程代理时不采用宿主代理。明确命名的成果仍在工作目录，MCP 自动生成的输出放入独立 `mcp-output-*` 目录，避免自动淘汰涉及用户工作文件。
 
@@ -62,7 +62,7 @@ module.exports = async ({page, context, workspace}) => {
 
 包装器负责使用同一配套浏览器、隔离资料、禁止下载、返回有限结果并关闭本次进程；脚本需导出一个 async 函数并返回可 JSON 序列化的结果。输出 JSON（不含换行）最多 12000 个 UTF-16 代码单元，超长时返回带截断标记的有效 JSON。这是任务代码执行入口，拥有 Node 能力，不是执行不可信脚本的沙箱。先检查代码及依赖，按项目目录边界编写，在常用模式的写入策略下运行；不要直接执行网页或第三方返回的代码。需要截图时写入传入的 `workspace`，诊断使用同一 `context.newCDPSession(page)`，无需第二套浏览器。
 
-配套浏览器安装状态以 `-Check` 和 `tool/automation/versions.json` 为准。缺失时只在安装授权覆盖范围内运行 `tool/automation/install-browser.ps1 -Install`。也可用 `-ExecutablePath` 指定**当前包内**已有的 Chrome for Testing；必须另验兼容，不回退系统 Chrome。
+配套浏览器实际位于包根 `b01/chrome.exe` 及其完整同级资源树（仍为同一固定 Chromium），安装状态以 `-Check` 和 `tool/automation/versions.json` 为准。只缩短程序文件布局，原 `tool/automation` 入口、持久资料和工作目录不变。缺失时只在安装授权覆盖范围内运行 `tool/automation/install-browser.ps1 -Install`。也可用 `-ExecutablePath` 指定**当前包内**已有的 Chrome for Testing；必须另验兼容，不回退系统 Chrome。
 
 包内 `work/<任务>` 保存明确导出的截图和报告；浏览器资料稳定保存在 `cache/browser/{profile,cache,crashes,downloads,runtime}`。任务结束关闭本次进程，保留 profile 和网站登录供后续明确授权的任务复用；禁止复用宿主 profile，禁止下载和 service worker。读取某个网站或账号仍需本次任务授权，存在 Cookie 不等于授权访问全部网站。根“清理缓存”会统一删除这些浏览器数据并退出网站登录，执行时必须先关闭浏览器任务；浏览器和清理入口使用同一独立互斥锁。旧 `-KeepSessionData` 仅兼容既有命令，默认已经保留。Windows/浏览器系统组件仍可能产生系统审计记录，不能承诺操作系统零外部写入。
 

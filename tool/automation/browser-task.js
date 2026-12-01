@@ -26,9 +26,25 @@ function formatTaskResult(value) {
   return envelope(lo);
 }
 
+// Playwright 1.65.1 defaults to 180s for launch and 30s for its close
+// fallback. The enclosing Job Object's task deadline remains authoritative.
+// Reserve part of that same budget for failure propagation and cleanup.
+function browserLaunchTimeoutMs(totalMs, elapsedMs) {
+  if (!Number.isSafeInteger(totalMs) || totalMs < 1000 || totalMs > 1800000 ||
+      totalMs % 1000 !== 0 || !Number.isFinite(elapsedMs) || elapsedMs < 0)
+    throw new Error('Invalid browser task deadline');
+  const remainingMs = totalMs - Math.ceil(elapsedMs);
+  if (remainingMs <= 0) throw new Error('Browser task deadline expired before launch');
+  const reserveMs = Math.min(30000, Math.floor(totalMs / 4), remainingMs - 1);
+  return Math.min(180000, remainingMs - reserveMs);
+}
+
 async function main() {
-  if (process.argv.length !== 7 || process.argv[5] !== '--task-authorized')
+  if (process.argv.length !== 8 || process.argv[5] !== '--task-authorized')
     throw new Error('Explicit browser task selection is required');
+  if (!/^[0-9]{4,7}$/.test(process.argv[7])) throw new Error('Invalid browser task deadline');
+  const totalTimeoutMs = Number(process.argv[7]);
+  browserLaunchTimeoutMs(totalTimeoutMs, 0);
   if (process.platform !== 'win32') throw new Error('The bundled browser task requires Windows x64');
   const root = path.resolve(__dirname, '..', '..');
   checkedPath(root, __filename);
@@ -46,17 +62,34 @@ async function main() {
   if (typeof task !== 'function') throw new Error('The task module must export an async function');
   const {chromium} = require('./playwright/node_modules/playwright');
   checkBrowserTrees(root, executable);
-  const context = await chromium.launchPersistentContext(browser.userDataDir, {
-    ...browser.launchOptions, ...browser.contextOptions,
-  });
+  const timeout = browserLaunchTimeoutMs(totalTimeoutMs, process.uptime() * 1000);
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(browser.userDataDir, {
+      ...browser.launchOptions, ...browser.contextOptions, timeout,
+    });
+  } catch (error) {
+    // Fixed launch classification, separate from the original user-facing
+    // error. Never copy Chromium's logs, paths or protocol payload into it.
+    const status = error?.name === 'TimeoutError' ? 'timeout' : 'error';
+    process.stderr.write(`BROWSER_TASK_LAUNCH status=${status} timeout_ms=${timeout}\n`);
+    throw error;
+  }
+  const result = await runTaskAndClose(context, task, workspace);
+  process.stdout.write(result + '\n');
+}
+
+// Serialize while the task context is still available, but do not report
+// success until the existing close operation has completed.
+async function runTaskAndClose(context, task, workspace) {
   try {
     const page = context.pages()[0] || await context.newPage();
     const value = await task({page, context, workspace});
-    process.stdout.write(formatTaskResult(value) + '\n');
+    return formatTaskResult(value);
   } finally { await context.close(); }
 }
 
-module.exports = {formatTaskResult};
+module.exports = {formatTaskResult, runTaskAndClose, browserLaunchTimeoutMs};
 if (require.main === module) main().catch(error => {
   process.stderr.write(`Portable browser task: ${error.message}\n`);
   process.exitCode = 1;

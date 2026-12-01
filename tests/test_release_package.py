@@ -18,7 +18,7 @@ release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 CONVERTER = "Version_History/AI account format conversion/"
 PROJECT_DOCS = {
-    "README.md", "DEVELOPMENT.md", "tool/工具更新说明.md", CONVERTER + "README.md",
+    "README.md", "tool/工具更新说明.md", CONVERTER + "README.md",
 }
 MODE_COPIES = {
     f"Version_History/{mode}专用包-{script}.ps1"
@@ -59,6 +59,9 @@ class ReleasePackageTests(unittest.TestCase):
             self.write(name, b"synthetic customer content\n")
         self.development_files = {
             ".gitignore", ".gitattributes", ".github/workflows/release.yml",
+            ".ac-trigger", "ci/last-run-summary.md", "ci/diagnostics/synthetic.json",
+            "DEVELOPMENT.md", "DEVELOPMENT-history-through-08ce8f92.md",
+            "tool/release-httpx-inputs.py",
             "tests/test_synthetic.py", "tests/fixtures/synthetic.json",
             CONVERTER + "test/smoke.js", CONVERTER + "test/static-audit.js",
             CONVERTER + "test/multi-array-sample.json",
@@ -84,16 +87,17 @@ class ReleasePackageTests(unittest.TestCase):
         }}, indent=2).encode()
         self.write("tool/runtime-manifest.json", manifest)
         self.write("run-codex.ps1", ('$ExpectedRuntimeManifestSha256 = "' + hashlib.sha256(manifest).hexdigest() + '"\n').encode())
-        self.browser_executable = "tool/automation/browsers/chromium-1247/chrome-win64/chrome.exe"
+        self.browser_executable = "b01/chrome.exe"
         self.write(self.browser_executable, native_exe())
         self.write("tool/automation/install-browser.py", (ROOT / "tool/automation/install-browser.py").read_bytes())
-        self.write("tool/automation/versions.json", json.dumps({"browser": {
+        self.write("tool/automation/versions.json", json.dumps({"schemaVersion": 2, "browser": {
             "version": "155.0.8059.12", "revision": "1247", "payloadBundled": True,
             "payloadManifest": "browser-manifest.json",
-            "executable": "browsers/chromium-1247/chrome-win64/chrome.exe",
+            "executable": "b01/chrome.exe", "payloadDirectory": "b01",
         }}).encode())
         self.write("tool/automation/browser-manifest.json", json.dumps({
-            "schemaVersion": 1, "browserVersion": "155.0.8059.12", "revision": "1247", "platform": "win32-x64",
+            "schemaVersion": 2, "browserVersion": "155.0.8059.12", "revision": "1247", "platform": "win32-x64",
+            "payloadDirectory": "b01",
             "archive": {
                 "sourceUrl": "https://cdn.playwright.dev/builds/cft/155.0.8059.12/win64/chrome-win64.zip",
                 "resolvedUrl": "https://storage.googleapis.com/chrome-for-testing-public/155.0.8059.12/win64/chrome-win64.zip",
@@ -116,6 +120,26 @@ class ReleasePackageTests(unittest.TestCase):
     def commit(self):
         self.git("add", ".")
         self.git("commit", "--quiet", "-m", "Synthetic fixture")
+
+    def test_fixed_wheel_overlay_scope_rejects_unrelated_overwrite_and_missing_removal(self):
+        site = "tool/python/Lib/site-packages/"
+        locks = {"tool/python-packages.in.txt", "tool/python-packages.lock.txt"}
+        old = {site+"httpx/a.py", site+"httpx-0.28.1.dist-info/RECORD",
+               site+"rich/a.py", site+"rich-15.0.0.dist-info/RECORD"}
+        names = sorted(old | locks | {"README.md", site+"other/a.py"})
+        added = {n:b"new" for n in locks | {"tool/httpx-cli-manifest.json",
+                 site+"httpx/a.py", site+"httpx-0.29.0.dist-info/RECORD",
+                 site+"rich/a.py", site+"rich-14.3.4.dist-info/RECORD", site+"click/a.py"}}
+        actual = release.checked_overlay_names(names, added, old)
+        self.assertEqual(set(actual), (set(names)-old) | added.keys())
+        for bad in ("README.md", site+"other/a.py", site+"click/../escape.py",
+                    site+"click/A.py", site+"click/NUL.py"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                release.checked_overlay_names(names, dict(added, **{bad:b"x"}), old)
+        with self.assertRaises(ValueError):
+            release.checked_overlay_names(names, added, old-{site+"httpx/a.py"})
+        with self.assertRaises(ValueError):
+            release.checked_overlay_names(names, added, old|{"README.md"})
 
     def test_archive_is_reproducible_and_excludes_untracked_private_state(self):
         script = self.root / "tool/package-release.py"
@@ -172,6 +196,48 @@ class ReleasePackageTests(unittest.TestCase):
             release.build_release(self.root, "v0.169.0-portable.1")
         with self.assertRaisesRegex(ValueError, "Release tag must match bundled Codex version"):
             release.build_release(self.root, "freeform-build")
+
+    def test_cli_version_check_matches_build_without_creating_output(self):
+        script = self.root / "tool/package-release.py"
+        script.write_bytes(Path(release.__file__).read_bytes())
+        self.commit()
+        cwd = self.root / "\u4e2d\u6587 work"
+        cwd.mkdir()
+
+        def cli(*args):
+            return subprocess.run([sys.executable, "-B", str(script), *args],
+                                  cwd=cwd, capture_output=True, timeout=30)
+
+        for args in ((), ("--version", "v0.163.0-portable.2")):
+            with self.subTest(check=args):
+                result = cli("--check", *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["codex_version"], "0.163.0")
+                self.assertFalse((self.root / "tmp").exists())
+        for version in ("v0.169.0-portable.1", "freeform-build", "v0.163.0-portable.0", ""):
+            # Check first; on the old source only the last empty-label build
+            # creates an archive, so it cannot contaminate later error cases.
+            for mode in (("--check",), ()):
+                with self.subTest(version=version, mode=mode):
+                    result = cli(*mode, "--version", version)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertIn(b"Release tag must match bundled Codex version", result.stderr)
+                    self.assertFalse((self.root / "tmp").exists())
+        # Omitted labels still default to .1; an explicit valid .2 stays .2.
+        for args, revision in (((), 1), (("--version", "v0.163.0-portable.2"), 2)):
+            with self.subTest(build=args):
+                result = cli(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                output = json.loads(result.stdout.decode("ascii"))
+                archive = Path(output["archive"])
+                self.assertEqual(archive.name, f"Codex-Portable-v0.163.0-portable.{revision}-windows-x64.zip")
+                self.assertEqual(archive.parent.parent, self.root / "tmp")
+                self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), output["archive_sha256"])
+                metadata = json.loads(Path(output["manifest"]).read_bytes())
+                self.assertEqual(metadata["release_version"], f"v0.163.0-portable.{revision}")
+                release.verify_zip(archive, metadata["files"])
+        self.assertEqual(list(cwd.iterdir()), [])
 
     def test_dirty_checkout_and_lfs_pointer_are_refused(self):
         self.write("README.md", b"uncommitted update\n")
@@ -240,16 +306,29 @@ class ReleasePackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Pinned browser payload has changed"):
             release.build_release(self.root)
         self.write(self.browser_executable, native_exe())
-        extra = "tool/automation/browsers/unpinned/extra.bin"
-        self.write(extra, b"synthetic extra browser")
-        self.commit()
-        with self.assertRaisesRegex(ValueError, "browser inventory differs"):
-            release.build_release(self.root)
-        (self.root / extra).unlink()
+        for extra in ("tool/automation/browsers/unpinned/extra.bin", "b01/unpinned.bin"):
+            self.write(extra, b"synthetic extra browser")
+            self.commit()
+            with self.assertRaisesRegex(ValueError, "browser inventory differs"):
+                release.build_release(self.root)
+            (self.root / extra).unlink()
         (self.root / self.browser_executable).unlink()
         self.commit()
         with self.assertRaisesRegex(ValueError, "browser inventory differs"):
             release.build_release(self.root)
+
+    def test_development_exclusion_is_case_insensitive_and_fails_closed(self):
+        excluded = ["DEVELOPMENT.MD", "DEVELOPMENT-history-through-08ce8f92.md",
+                    "Ci/diagnostics/log.txt", "Tests/fixture.json", ".GITHUB/workflows/a.yml",
+                    ".AC-TRIGGER", "TOOL/RELEASE-HTTPX-INPUTS.PY"]
+        retained = ["README.md", "tool/vendor/runtime/test.js", "home/skills/example/SKILL.md",
+                    "tool/httpx-cli-manifest.json", "tool/python-packages.lock.txt", "login_json/.gitkeep"]
+        actual, omitted = release.customer_files(excluded + retained)
+        self.assertEqual(set(actual), set(retained))
+        self.assertEqual(set(omitted), set(excluded))
+        for name in ("ci/../env.local.ps1", "tests/CON.txt", "logs/private.log", "work/ssh/keys/private"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                release.customer_files([name])
 
     def test_customer_selection_keeps_actual_runtime_and_documentation(self):
         # Read names only from Git, never recurse through local user state.
@@ -263,16 +342,19 @@ class ReleasePackageTests(unittest.TestCase):
                         .issubset(included))
         self.assertTrue({name for name in names if name.endswith(".bat")}.issubset(included))
         self.assertTrue({".gitignore", ".gitattributes", "tool/package-release.py",
-                         "tests/test_release_package.py",
+                         "tests/test_release_package.py", "DEVELOPMENT.md",
+                         "tool/httpx-build-inputs.json", "tool/release-httpx-inputs.py",
                          CONVERTER + "test/smoke.js", CONVERTER + "test/static-audit.js",
                          CONVERTER + "test/multi-array-sample.json"}.issubset(excluded))
-        self.assertFalse(any(name.startswith(("tests/", ".github/", CONVERTER + "test/"))
+        self.assertFalse(any(name.casefold().startswith(("tests/", ".github/", "ci/", (CONVERTER + "test/").casefold()))
                              for name in included))
+        self.assertFalse({".ac-trigger", "development.md", "development-history-through-08ce8f92.md"}
+                         & {name.casefold() for name in included})
         # Preserve all pinned tool payloads, functional skills and their licenses.
         self.assertEqual({name for name in names if name.startswith(("home/skills/", "home/plugins/"))},
                          {name for name in included if name.startswith(("home/skills/", "home/plugins/"))})
         self.assertEqual({name for name in names if name.startswith("tool/")}
-                         - {"tool/package-release.py"},
+                         - {"tool/package-release.py", "tool/httpx-build-inputs.json", "tool/release-httpx-inputs.py"},
                          {name for name in included if name.startswith("tool/")})
         for name in ("env.local.ps1", "home/auth.json", "tests/../home/auth.json"):
             with self.subTest(name=name), self.assertRaises(ValueError):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from contextlib import contextmanager
 import getpass
 import hashlib
 import hmac
@@ -19,6 +20,7 @@ import socket
 import stat
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -184,11 +186,11 @@ def _keygen(ws: Workspace, name: str, unencrypted: bool) -> int:
     if unencrypted:
         cipher = serialization.NoEncryption()
     else:
-        first = getpass.getpass("New SSH key passphrase: ")
-        second = getpass.getpass("Confirm passphrase: ")
+        first = getpass.getpass("New SSH key passphrase: ").encode("utf-8")
+        second = getpass.getpass("Confirm passphrase: ").encode("utf-8")
         if not first or not hmac.compare_digest(first, second):
             raise SSHBoundaryError("Nonempty passphrases did not match.")
-        cipher = serialization.BestAvailableEncryption(first.encode("utf-8"))
+        cipher = serialization.BestAvailableEncryption(first)
     key = ed25519.Ed25519PrivateKey.generate()
     private = key.private_bytes(
         encoding=serialization.Encoding.PEM,
@@ -267,6 +269,14 @@ def _trust(pm, ws: Workspace, host: str, port: int,
 def _connection(pm, ws: Workspace, args):
     host_keys = ws.known_hosts(existing=True)
     key = ws.path("keys", _safe_name(args.key), existing=True)
+    # Paramiko 5.1.0 derives and opens both paths in _key_from_filepath,
+    # even with allow_agent=False and look_for_keys=False. Check the same
+    # companion before constructing the client (and before any connection).
+    suffix = "-cert.pub"
+    if key.name.endswith(suffix):
+        ws.path("keys", _safe_name(key.name[:-len(suffix)]), existing=True)
+    else:
+        ws._inspect(key.with_name(key.name + suffix))
     client = pm.SSHClient()
     try:
         client.load_host_keys(str(host_keys))
@@ -285,40 +295,82 @@ def _connection(pm, ws: Workspace, args):
         raise
 
 
+@contextmanager
+def _operation_deadline(client, timeout: float, message: str):
+    """Bound the network phase, including requests with no channel timeout.
+
+    Paramiko 5.1 waits without a deadline for exec/subsystem acknowledgements.
+    Each CLI task owns exactly one authenticated transport. Closing that
+    transport wakes channel/event/read waiters without touching other tasks.
+    Local filesystem commit/printing is outside the network deadline.
+    """
+    transport = client.get_transport()
+    if transport is None or not transport.is_active():
+        raise SSHBoundaryError("SSH session is not active.")
+    expires_at = time.monotonic() + timeout
+    expired = threading.Event()
+
+    def abort():
+        expired.set()
+        transport.close()
+
+    timer = threading.Timer(timeout, abort)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield expires_at
+    finally:
+        # Join before the owning client is closed or any local file committed.
+        # No timer may close a connection after a successful operation returns.
+        timer.cancel()
+        timer.join()
+        if expired.is_set() or time.monotonic() > expires_at:
+            raise SSHBoundaryError(message) from None
+
+
 def _exec(client, command: str, timeout: float) -> int:
     if not command or "\x00" in command:
         raise SSHBoundaryError("An explicit remote command is required.")
-    _, stdout, _ = client.exec_command(command, timeout=timeout)
-    channel = stdout.channel
-    deadline = time.monotonic() + timeout
     out, err = bytearray(), bytearray()
-    try:
-        while True:
-            while channel.recv_ready():
-                out.extend(channel.recv(65536))
-                if len(out) > 2_000_000:
-                    raise SSHBoundaryError("Remote stdout exceeded the bounded limit.")
-            while channel.recv_stderr_ready():
-                err.extend(channel.recv_stderr(65536))
-                if len(err) > 2_000_000:
-                    raise SSHBoundaryError("Remote stderr exceeded the bounded limit.")
-            if channel.exit_status_ready() and not (
-                channel.recv_ready() or channel.recv_stderr_ready()
-            ):
-                break
+
+    with _operation_deadline(client, timeout, "Remote command timed out.") as deadline:
+        _, stdout, _ = client.exec_command(command, timeout=timeout)
+        channel = stdout.channel
+
+        def check_deadline():
             if time.monotonic() > deadline:
                 raise SSHBoundaryError("Remote command timed out.")
-            time.sleep(0.03)
-        status = channel.recv_exit_status()
-        sys.stdout.buffer.write(out)
-        sys.stderr.buffer.write(err)
-        return status
-    finally:
-        channel.close()
+
+        try:
+            while True:
+                check_deadline()
+                while channel.recv_ready():
+                    out.extend(channel.recv(65536))
+                    check_deadline()
+                    if len(out) > 2_000_000:
+                        raise SSHBoundaryError("Remote stdout exceeded the bounded limit.")
+                while channel.recv_stderr_ready():
+                    err.extend(channel.recv_stderr(65536))
+                    check_deadline()
+                    if len(err) > 2_000_000:
+                        raise SSHBoundaryError("Remote stderr exceeded the bounded limit.")
+                if channel.exit_status_ready() and not (
+                    channel.recv_ready() or channel.recv_stderr_ready()
+                ):
+                    check_deadline()
+                    break
+                time.sleep(0.03)
+            status = channel.recv_exit_status()
+            check_deadline()
+        finally:
+            channel.close()
+    sys.stdout.buffer.write(out)
+    sys.stderr.buffer.write(err)
+    return status
 
 
 def _download(client, ws: Workspace, remote: str, relative: str,
-              overwrite: bool) -> int:
+              overwrite: bool, timeout: float = 30) -> int:
     if not remote or "\x00" in remote or "\n" in remote:
         raise SSHBoundaryError("Invalid remote file path.")
     target = ws.path("downloads", relative)
@@ -332,8 +384,9 @@ def _download(client, ws: Workspace, remote: str, relative: str,
         ) as handle:
             temp_path = Path(handle.name)
             os.chmod(temp_path, 0o600)
-            with client.open_sftp() as sftp:
-                sftp.getfo(remote, handle)
+            with _operation_deadline(client, timeout, "SFTP download timed out."):
+                with client.open_sftp() as sftp:
+                    sftp.getfo(remote, handle)
             handle.flush()
             os.fsync(handle.fileno())
         ws._inspect(temp_path, required=True)
@@ -351,44 +404,53 @@ def _download(client, ws: Workspace, remote: str, relative: str,
 
 
 def _upload(client, ws: Workspace, relative: str, remote: str,
-            overwrite: bool) -> int:
+            overwrite: bool, timeout: float = 30) -> int:
     if not remote or "\x00" in remote or "\n" in remote:
         raise SSHBoundaryError("Invalid remote file path.")
     source = ws.path("uploads", relative, existing=True)
     with source.open("rb") as source_file:
-        with client.open_sftp() as sftp:
-            created_here = False
-            try:
-                # SFTP v3 exclusive-create requires the read/write flag for
-                # Paramiko's SFTPFile to be writable on real servers.
-                # An explicit overwrite is not transactional: if interrupted,
-                # the user must verify the destination before retrying.
-                with sftp.open(remote, "wb" if overwrite else "x+b") as destination:
-                    created_here = not overwrite
-                    shutil.copyfileobj(source_file, destination, length=1024 * 1024)
-                    destination.flush()
-            except BaseException:
-                # Never hide the original failure, but do not silently conceal
-                # an incomplete remote target when cleanup is refused.
-                if created_here:
+        try:
+            with _operation_deadline(client, timeout, "SFTP upload timed out."):
+                with client.open_sftp() as sftp:
+                    created_here = False
                     try:
-                        sftp.remove(remote)
-                    except Exception:
-                        print(
-                            "WARNING: SFTP upload failed and cleanup of the newly "
-                            "created remote file also failed. A partial remote file "
-                            "may remain; inspect the destination before retrying.",
-                            file=sys.stderr,
-                        )
-                elif overwrite:
-                    # An explicitly overwritten remote file is not recoverable
-                    # automatically. Report this even when the transfer failed.
-                    print(
-                        "WARNING: SFTP overwrite failed. Remote file contents may "
-                        "be incomplete; inspect the destination before retrying.",
-                        file=sys.stderr,
-                    )
-                raise
+                        # SFTP v3 exclusive-create requires the read/write flag for
+                        # Paramiko's SFTPFile to be writable on real servers.
+                        # An explicit overwrite is not transactional: if interrupted,
+                        # the user must verify the destination before retrying.
+                        with sftp.open(remote, "wb" if overwrite else "x+b") as destination:
+                            created_here = not overwrite
+                            shutil.copyfileobj(source_file, destination, length=1024 * 1024)
+                            destination.flush()
+                    except BaseException:
+                        # Never hide the original failure, but do not silently conceal
+                        # an incomplete remote target when cleanup is refused.
+                        if created_here:
+                            try:
+                                sftp.remove(remote)
+                            except Exception:
+                                print(
+                                    "WARNING: SFTP upload failed and cleanup of the newly "
+                                    "created remote file also failed. A partial remote file "
+                                    "may remain; inspect the destination before retrying.",
+                                    file=sys.stderr,
+                                )
+                        elif overwrite:
+                            # An explicitly overwritten remote file is not recoverable
+                            # automatically. Report this even when the transfer failed.
+                            print(
+                                "WARNING: SFTP overwrite failed. Remote file contents may "
+                                "be incomplete; inspect the destination before retrying.",
+                                file=sys.stderr,
+                            )
+                        raise
+        except SSHBoundaryError as exc:
+            if str(exc) == "SFTP upload timed out.":
+                # The server may have applied a request whose acknowledgement
+                # never arrived. Do not delete an unproven remote path or retry.
+                print("WARNING: SFTP upload timed out. Remote destination state "
+                      "may be incomplete or unknown; inspect it before retrying.", file=sys.stderr)
+            raise
     print("Uploaded from package-local", source)
     return 0
 
@@ -445,13 +507,17 @@ def main(argv=None, *, package_root=None) -> int:
         if args.action == "exec":
             return _exec(client, args.command, args.timeout)
         if args.action == "get":
-            return _download(client, ws, args.remote, args.local, args.overwrite)
-        return _upload(client, ws, args.local, args.remote, args.overwrite)
+            return _download(client, ws, args.remote, args.local, args.overwrite, args.timeout)
+        return _upload(client, ws, args.local, args.remote, args.overwrite, args.timeout)
     finally:
         client.close()
 
 
 if __name__ == "__main__":
+    # Embedded Python ignores PYTHONIOENCODING. Preserve interactive output.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and not stream.isatty() and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         raise SystemExit(main())
     except (SSHBoundaryError, OSError, ValueError) as exc:

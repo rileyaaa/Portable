@@ -11,6 +11,8 @@ Resolve the current portable package root from this skill file (`home/skills/mum
 
 **Known Windows Platform Tools 37.0.1 limitation:** the real native `adb version` audit observed an attempt to create `.android` in the actual Windows user profile despite the portable `ANDROID_USER_HOME` / `ANDROID_SDK_HOME` / `USERPROFILE` settings. The upstream Windows home-directory routine calls `SHGetFolderPathW(CSIDL_PROFILE)`. Those variables do not guarantee portable behavior. Strict portable ADB execution remains unverified/blocked; do not run a version probe or device command as a workaround, grant host-profile write permission, change global Windows folders, replace the pinned binary or switch modes to hide this. Report the limitation when an authorized ADB task needs it. A solution must separately validate user/key, log, server and device cleanup before this limitation can be removed.
 
+The executable preflight for this fixed build is now package Python `tool/portable-adb.py --check`. Run it using the current package's `tool/python/python.exe -I -B` before considering any native ADB command. It checks the actual Windows profile and temp APIs, fixed binary identity, package paths, and inherited server-selection variables; it never starts ADB. A nonzero exit (including BLOCKED_PROFILE or BLOCKED_NATIVE_UNVALIDATED) is a hard stop, not approval to try the binary directly. This build has no reviewed native execution route yet.
+
 Confirm which MuMu instance the task targets and what device actions the user authorized. Before the **first ADB command**, including `adb version`, record existing `adb.exe` processes, their executable paths and PIDs. Validate that the effective ADB user/key and temporary/log paths are inside the current package and do not traverse symlinks, junctions, or other reparse points. Use the current portable launcher's environment; if a required path is missing, stale, or outside this package, correct the task environment to package-local paths before starting ADB.
 
 Record a baseline only for the validated package-local locations:
@@ -23,7 +25,9 @@ Record existence, names, sizes, and modification times only; do not read key con
 
 Do not routinely inspect the actual Windows user's `.android`, AppData, or system Temp directories. If a concrete failure requires host diagnostics, first establish user authorization for the specific external locations, then inspect only the necessary metadata. Derive any required system path from the Windows environment rather than a fixed drive letter. Diagnostic access does not authorize deleting host files.
 
-## Connect and work
+## Connect and work (future native-validated build only)
+
+The current fixed build is blocked by the mandatory preflight; do not perform these steps until a separately reviewed native execution route exists.
 
 Run `adb devices -l` to inspect existing connections. Use the MuMu ADB endpoint configured for the chosen instance. If it is not known, `127.0.0.1:16384` and `127.0.0.1:5555` are common local candidates; confirm which one actually belongs to the target instance. Once connected, use `adb -s <serial>` for device commands, especially when more than one device appears.
 

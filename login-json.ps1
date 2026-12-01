@@ -2187,7 +2187,8 @@ function Write-Report {
             说明 = $r.Message
         }) | Out-Null
     }
-    Write-Utf8CsvFileAtomic -Path $csvPath -Rows $csvRows
+    # Materialize ordinary rows before the Windows PowerShell 5.1 array binder.
+    Write-Utf8CsvFileAtomic -Path $csvPath -Rows ($csvRows.ToArray())
     return $csvPath
 }
 

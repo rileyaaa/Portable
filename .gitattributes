@@ -8,7 +8,9 @@ codex-package.json -text
 tool/runtime-manifest.json -text
 tool/python-packages.in.txt -text
 tool/licenses/** -text
+# Keep the legacy pattern; the one pinned payload now uses its shallow tree.
 tool/automation/browsers/** filter=lfs diff=lfs merge=lfs -text
+b01/** filter=lfs diff=lfs merge=lfs -text
 codex-code-mode-host.exe filter=lfs diff=lfs merge=lfs -text
 codex-command-runner.exe filter=lfs diff=lfs merge=lfs -text
 codex-windows-sandbox-setup.exe filter=lfs diff=lfs merge=lfs -text

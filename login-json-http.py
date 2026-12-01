@@ -143,6 +143,8 @@ def main() -> int:
                     if time.monotonic() > deadline or len(content) + len(chunk) > MAX_RESPONSE_BYTES:
                         raise ValueError("HTTP response exceeded its resource limit")
                     content.extend(chunk)
+                if time.monotonic() > deadline:
+                    raise ValueError("HTTP response exceeded its resource limit")
         print(json.dumps({
             "status_code": response.status_code,
             "body_b64": base64.b64encode(content).decode("ascii"),

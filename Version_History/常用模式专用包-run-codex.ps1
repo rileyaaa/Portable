@@ -18,6 +18,9 @@
 # 直接 powershell -File .\run-codex.ps1 虽能运行，但 PowerShell 启动阶段可能先使用宿主用户缓存。
 # ============================================================
 
+# Before the first cmdlet, use only this running engine's shipped modules.
+# The BAT supplies a startup-safe path; Windows may still reconstruct it.
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, "Modules")
 $ErrorActionPreference = "Stop"
 $PortableMaintenanceEntryAuthorized = ([Environment]::GetEnvironmentVariable("CODEX_PORTABLE_MAINTENANCE_LAUNCHER") -eq "1")
 Remove-Item Env:CODEX_PORTABLE_MAINTENANCE_LAUNCHER -ErrorAction SilentlyContinue
@@ -843,6 +846,8 @@ $env:XDG_STATE_HOME = Join-Path $PortableLocalData "state"
 $env:PIP_CONFIG_FILE = "nul"
 $env:PIP_CACHE_DIR = Join-Path $PortableCache "pip"
 $env:PYTHONUSERBASE = Join-Path $PortableCache "python-userbase"
+$env:PYTHONDONTWRITEBYTECODE = "1"
+$env:PYTHONNOUSERSITE = "1"
 $env:NPM_CONFIG_CACHE = Join-Path $PortableCache "npm"
 $env:NPM_CONFIG_PREFIX = Join-Path $PortableCache "npm-prefix"
 $env:NPM_CONFIG_GLOBALCONFIG = Join-Path $PortableCache "npm\global.npmrc"
@@ -1120,7 +1125,7 @@ function Get-PortableFixedChildEnvironmentNames {
         "TEMP","TMP","TMPDIR","XDG_CACHE_HOME","XDG_CONFIG_HOME","XDG_DATA_HOME","XDG_STATE_HOME","PIP_CONFIG_FILE","PIP_CACHE_DIR","PYTHONUSERBASE",
         "NPM_CONFIG_CACHE","NPM_CONFIG_PREFIX","NPM_CONFIG_GLOBALCONFIG","NPM_CONFIG_USERCONFIG","NODE_REPL_HISTORY","YARN_CACHE_FOLDER","PNPM_HOME","PNPM_STORE_DIR",
         "GRADLE_USER_HOME","MAVEN_OPTS","POWERSHELL_TELEMETRY_OPTOUT","PSModuleAnalysisCachePath","PSModulePath",
-        "PYTHONPYCACHEPREFIX","GIT_CONFIG_NOSYSTEM","CODEX_INSTALL_DIR","CODEX_PYTHON",
+        "PYTHONPYCACHEPREFIX","PYTHONDONTWRITEBYTECODE","PYTHONNOUSERSITE","GIT_CONFIG_NOSYSTEM","CODEX_INSTALL_DIR","CODEX_PYTHON",
         "ANDROID_HOME","ANDROID_SDK_ROOT","ANDROID_USER_HOME","ANDROID_SDK_HOME","JAVA_HOME","ADB_VENDOR_KEYS","APKTOOL_FRAMEWORK_DIR","FRIDA_CACHE_DIR","MITMPROXY_HOME","APPIUM_HOME",
         "APK_LAB_CACHE_DIR","APK_LAB_TMP_DIR","APK_LAB_JOBS_DIR","HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","NO_PROXY","http_proxy","https_proxy","all_proxy","no_proxy"
     )
@@ -1186,6 +1191,8 @@ function Reset-PortableInvariantEnvironment {
     $env:PIP_CONFIG_FILE = "nul"
     $env:PIP_CACHE_DIR = Join-Path $PortableCache "pip"
     $env:PYTHONUSERBASE = Join-Path $PortableCache "python-userbase"
+    $env:PYTHONDONTWRITEBYTECODE = "1"
+    $env:PYTHONNOUSERSITE = "1"
     $env:PYTHONPYCACHEPREFIX = Join-Path $PortableCache "pycache"
     $env:NPM_CONFIG_CACHE = Join-Path $PortableCache "npm"
     $env:NPM_CONFIG_PREFIX = Join-Path $PortableCache "npm-prefix"
@@ -2027,7 +2034,10 @@ function Set-CodexChildPortableEnvironment {
     # present now is package/dynamic state. Arbitrary host variables are not inherited.
     Get-ChildItem Env: | Where-Object { $_.Name -match '^(?i:CODEX_|OPENAI_)' } | ForEach-Object { [void]$names.Add($_.Name) }
     foreach ($name in $names) {
-        $effective = [Environment]::GetEnvironmentVariable($name)
+        # PS5.1 inserts its AllUsers paths when startup input contains PSHOME.
+        # The running launcher can use its own shipped modules; a child must
+        # select its own engine modules, not inherit the launcher's PSHOME.
+        $effective = if ($name -ieq "PSModulePath") { $PortablePsModules } else { [Environment]::GetEnvironmentVariable($name) }
         if ($name -in @('ANDROID_HOME','ANDROID_SDK_ROOT','JAVA_HOME') -and
             [string]::IsNullOrWhiteSpace($effective)) { continue }
         Set-ProcessEnvironmentValue $ProcessStartInfo $name $effective
@@ -2067,9 +2077,48 @@ function Import-CodexProcessSupervisor {
 
 function Invoke-CodexChildCapture {
     param([object[]]$LaunchArgs)
+    $script:CodexCaptureStage = "start-info"
     $psi = New-CodexChildStartInfo -LaunchArgs $LaunchArgs -RedirectOutput
+    $script:CodexCaptureStage = "supervisor"
     Import-CodexProcessSupervisor
-    return Invoke-PortableProcess -StartInfo $psi -PackageRoot $Root -TimeoutMs 30000 -MaxOutputChars 16777216
+    $script:CodexCaptureStage = "child"
+    $failure = @{}
+    try {
+        return Invoke-PortableProcess -StartInfo $psi -PackageRoot $Root -TimeoutMs 30000 -MaxOutputChars 16777216 -FailureContext $failure
+    } catch {
+        # Read structured facts at their producer boundary, not the text of a
+        # RuntimeException wrapper. No original exception message is emitted.
+        if ($failure['Failed'] -eq $true) {
+            if ($failure['Setup'] -eq $true) { $script:CodexCaptureStage = "supervisor" }
+            $coarse = [string]($failure['Stage'])
+            $step = [string]($failure['Step'])
+            $kind = [string]($failure['Kind'])
+            $reason = [string]($failure['Reason'])
+            $hresult = [int]($failure['HResult'])
+            $win32 = [int]($failure['Win32'])
+            $compilerExit = if ($failure.ContainsKey('CompilerExit')) { [string][int]($failure['CompilerExit']) } else { 'unavailable' }
+            # A failure before compilation has neither optional compiler field.
+            $codes = [string]($failure['CompilerCodes'])
+            if ($codes -cnotmatch '\ACS[0-9]{4}(?:,CS[0-9]{4}){0,3}\z') { $codes = 'none' }
+            if ($coarse -cin @('spawn','stdout-start','stderr-start','stdin-eof','stdin-write','stdin-flush','stdin-close',
+                'stdout-read','stderr-read','wait-exit','job-terminate','exit-code') -and
+                $step -cin @('helper-cache','helper-root','helper-scratch','compiler-source','compiler-locate','compiler-input',
+                    'compiler-start-info','compiler-start','compiler-stdout-start','compiler-stderr-start','compiler-stdin-eof',
+                    'compiler-wait','compiler-read','compiler-exit','compiler-output','compiler-load','compiler-types','compiler-addtype',
+                    'job-create','capture-setup','create-job','job-limits','capture-contract','pipe-create','pipe-inheritance','pipe-wrap',
+                    'inherit-stdio','attributes-size','attributes-init','attributes-update','environment','create-process','job-attach',
+                    'process-handle','resume-thread','spawn','stdout-start','stderr-start','stdin-eof','stdin-write','stdin-flush',
+                    'stdin-close','stdout-read','stderr-read','wait-exit','job-terminate','exit-code') -and
+                $kind -cmatch '\A[A-Za-z0-9]{1,64}\z' -and
+                $reason -cin @('exception','compiler-deadline','compiler-nonzero','io-deadline','stdout-limit','stderr-limit')) {
+                # Existing receipt grammar: spawn is the coarse setup/spawn
+                # boundary. The detailed raw-log line names the exact step.
+                Write-Host ("BUNDLED_MODELS_PROCESS stage={0} kind={1} hresult={2}" -f $coarse,$kind,$hresult)
+                Write-Host ("BUNDLED_MODELS_DETAIL step={0} reason={1} kind={2} hresult={3} win32={4} compiler_exit={5} compiler_codes={6}" -f $step,$reason,$kind,$hresult,$win32,$compilerExit,$codes)
+            }
+        }
+        throw
+    }
 }
 
 function Invoke-CodexChildInteractive {
@@ -2781,15 +2830,25 @@ $script:BundledModelsCache = $null
 function Get-BundledModelsResponse {
     param([string]$CodexExe)
     if ($null -ne $script:BundledModelsCache) { return $script:BundledModelsCache }
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $script:CodexCaptureStage = "capture"
     try {
         $capture = Invoke-CodexChildCapture -LaunchArgs @("debug","models","--bundled")
         $raw = [string]$capture.StdOut
+        Write-Host ("BUNDLED_MODELS_CAPTURE exit={0} stdout_chars={1} stderr_chars={2} elapsed_ms={3}" -f $capture.ExitCode,$raw.Length,([string]$capture.StdErr).Length,$watch.ElapsedMilliseconds)
         if ($capture.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($raw)) { return $null }
-        $obj = $raw | ConvertFrom-Json
-        if ($null -eq $obj -or $null -eq $obj.models) { return $null }
+        $script:CodexCaptureStage = "json"
+        $obj = $raw | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $obj -or $null -eq $obj.models) {
+            Write-Host "BUNDLED_MODELS_CAPTURE invalid-models-shape"
+            return $null
+        }
         $script:BundledModelsCache = $obj
         return $obj
-    } catch { return $null }
+    } catch {
+        Write-Host ("BUNDLED_MODELS_CAPTURE failed stage={0} exception_type={1} elapsed_ms={2}" -f $script:CodexCaptureStage,$_.Exception.GetType().FullName,$watch.ElapsedMilliseconds)
+        return $null
+    } finally { $watch.Stop() }
 }
 
 function Find-BundledModelSource {
@@ -3405,7 +3464,9 @@ if ($StatusLineDirItem -eq "none") {
 Append-TomlSet $Builder "CODEX_HOME" $env:CODEX_HOME
 Append-TomlSet $Builder "CODEX_SQLITE_HOME" $env:CODEX_SQLITE_HOME
 # PATH 不写入 policy.set：继承已清洗的 Codex 进程 PATH，并保留 Codex 自己 prepend 的 apply_patch helper。
-Append-TomlSet $Builder "PSModulePath" $env:PSModulePath
+# Startup input is package-only. WinPS5.1 does not need PSHOME in the
+# environment for its in-box module discovery; PS7 has its own startup rules.
+Append-TomlSet $Builder "PSModulePath" $PortablePsModules
 Append-TomlSet $Builder "GIT_CONFIG_NOSYSTEM" $env:GIT_CONFIG_NOSYSTEM
 Append-TomlSet $Builder "CODEX_ENABLE_PLUGINS" $env:CODEX_ENABLE_PLUGINS
 Append-TomlSet $Builder "CODEX_ENABLE_PLUGIN_SHARING" $env:CODEX_ENABLE_PLUGIN_SHARING
@@ -3425,6 +3486,8 @@ Append-TomlSet $Builder "XDG_STATE_HOME" $env:XDG_STATE_HOME
 Append-TomlSet $Builder "PIP_CONFIG_FILE" $env:PIP_CONFIG_FILE
 Append-TomlSet $Builder "PIP_CACHE_DIR" $env:PIP_CACHE_DIR
 Append-TomlSet $Builder "PYTHONUSERBASE" $env:PYTHONUSERBASE
+Append-TomlSet $Builder "PYTHONDONTWRITEBYTECODE" $env:PYTHONDONTWRITEBYTECODE
+Append-TomlSet $Builder "PYTHONNOUSERSITE" $env:PYTHONNOUSERSITE
 Append-TomlSet $Builder "NPM_CONFIG_CACHE" $env:NPM_CONFIG_CACHE
 Append-TomlSet $Builder "NPM_CONFIG_PREFIX" $env:NPM_CONFIG_PREFIX
 Append-TomlSet $Builder "NPM_CONFIG_GLOBALCONFIG" $env:NPM_CONFIG_GLOBALCONFIG
