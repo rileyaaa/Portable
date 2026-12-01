@@ -177,7 +177,7 @@ def main():
         bat_name = "\u542f\u52a8Codex.bat"
         for relative in ("env.ps1", "run-codex.ps1", bat_name, "tool/runtime-manifest.json",
                          "tool/portable-process.ps1", "tool/node/node.exe",
-                         "tool/automation", *manifest["files"]):
+                         "tool/automation", "b01", *manifest["files"]):
             copy_input(relative, fixture)
         (fixture / "codex-resources").mkdir()
         with serving(NativePage) as page_port, serving(provider(
