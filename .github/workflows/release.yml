@@ -43,6 +43,8 @@ jobs:
           BASELINE: 5b5803b4d1c98e6052c7ac0fcf917a406cca2730
           PREPARED: 28630ff9a94950165aa0ea1b56771a5542bf2ade
           WORKFLOW_INITIAL: 766d03b25943e9d7f4c893fcc33a95ff11330322
+          FAILED_RELEASE: 9bc06f4e95ae24cfa9d46a71c755b94ec8bfe38f
+          SSH_FIX: 33b14d831800b27bc7275f8b7f45ee60eeb1f1fb
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = 'rileyaaa/Portable'
@@ -50,15 +52,24 @@ jobs:
           test "$GITHUB_REF" = 'refs/heads/main'
           test "$INPUT_TAG" = 'v0.172.0-portable.2'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "$WORKFLOW_INITIAL"
-          test "$(git rev-parse HEAD^^)" = "$PREPARED"
+          test "$(git rev-parse HEAD^)" = "$SSH_FIX"
+          test "$(git rev-parse "$SSH_FIX^")" = "$FAILED_RELEASE"
+          test "$(git rev-parse "$FAILED_RELEASE^")" = "$WORKFLOW_INITIAL"
+          test "$(git rev-parse "$FAILED_RELEASE^^")" = "$PREPARED"
           test "$(git rev-parse "$WORKFLOW_INITIAL^{tree}")" = '2abaad0a4c57de98111ed0b2a0b81c7348939d89'
-          test "$(git diff --name-only "$WORKFLOW_INITIAL" HEAD)" = '.github/workflows/release.yml'
+          test "$(git diff --name-only "$WORKFLOW_INITIAL" "$FAILED_RELEASE")" = '.github/workflows/release.yml'
+          test "$(git rev-parse "$FAILED_RELEASE^{tree}")" = 'ecbe6652faaa4d15bcbdc9b24103c678d5614da7'
+          test "$(git rev-parse "$SSH_FIX^{tree}")" = '211b1dd00d2091ec4018aaa1c8d7efb03b87b9cc'
+          test "$(git diff --name-only "$FAILED_RELEASE" "$SSH_FIX")" = 'tests/test_portable_ssh.py'
+          test "$(git diff --diff-filter=M --name-only "$FAILED_RELEASE" "$SSH_FIX")" = 'tests/test_portable_ssh.py'
+          test "$(git rev-parse HEAD:tests/test_portable_ssh.py)" = '3a9c7944543ae977c308d80931b0540deea6b5b0'
+          test "$(git diff --name-only "$SSH_FIX" HEAD)" = '.github/workflows/release.yml'
+          test "$(git diff --diff-filter=M --name-only "$SSH_FIX" HEAD)" = '.github/workflows/release.yml'
           test "$(git rev-parse "$BASELINE^{tree}")" = '428360661c342304db7b370f4df199d5fa3d30fc'
           test "$(git rev-parse "$PREPARED^{tree}")" = 'f24eb20cbdb44825c1bd269b55e980ab00bc2e87'
           git merge-base --is-ancestor "$BASELINE" "$PREPARED"
-          test "$(git diff --name-only "$PREPARED" HEAD)" = '.github/workflows/release.yml'
-          test "$(git diff --diff-filter=M --name-only "$PREPARED" HEAD)" = '.github/workflows/release.yml'
+          test "$(git diff --name-only "$PREPARED" "$FAILED_RELEASE")" = '.github/workflows/release.yml'
+          test "$(git diff --diff-filter=M --name-only "$PREPARED" "$FAILED_RELEASE")" = '.github/workflows/release.yml'
           python3 - <<'PY'
           import json
           from pathlib import Path
