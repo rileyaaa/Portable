@@ -1,12 +1,18 @@
-#!/bin/sh
-basedir=$(dirname "$(echo "$0" | sed -e 's,\\,/,g')")
-
-case `uname` in
-    *CYGWIN*) basedir=`cygpath -w "$basedir"`;;
+#!/usr/bin/env bash
+# Git Bash uses the same NTFS-aware guarded entrypoint as PowerShell.
+# Arguments remain an array; no command reconstruction or host corepack fallback.
+script_path=${BASH_SOURCE[0]}
+case "$script_path" in
+  */*) entry_dir=${script_path%/*} ;;
+  *) printf '%s\n' 'Cannot locate the portable corepack entrypoint.' >&2; exit 3 ;;
 esac
-
-if [ -x "$basedir/node" ]; then
-  exec "$basedir/node"  "$basedir/node_modules/corepack/dist/corepack.js" "$@"
-else
-  exec node  "$basedir/node_modules/corepack/dist/corepack.js" "$@"
+system_root=${SystemRoot:-${SYSTEMROOT:-${WINDIR:-}}}
+if [[ -z "$system_root" ]]; then
+  printf '%s\n' 'This portable corepack entrypoint requires Windows.' >&2
+  exit 3
 fi
+system_root=${system_root//\\//}
+export POWERSHELL_TELEMETRY_OPTOUT=1
+export PSModuleAnalysisCachePath=NUL
+exec "$system_root/System32/WindowsPowerShell/v1.0/powershell.exe" \
+  -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$entry_dir/corepack.ps1" "$@"

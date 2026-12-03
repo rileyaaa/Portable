@@ -44,12 +44,12 @@ foreach ($g in @('codex.exe', 'run-codex.ps1', 'env.ps1')) {
 
 function Resolve-FullPath([string]$Path) { return [System.IO.Path]::GetFullPath($Path).TrimEnd('\') }
 function Test-IsUnderDirectory {
-    param([string]$Path, [string]$Directory)
+    param([string]$Path, [string]$Directory, [switch]$FailOnInspectionError)
     try {
         if ([string]::IsNullOrWhiteSpace($Path) -or [string]::IsNullOrWhiteSpace($Directory)) { return $false }
         $fullPath = Resolve-FullPath $Path
         $baseDir = Resolve-FullPath $Directory
-        if (-not (Test-Path -LiteralPath $baseDir)) { return $false }
+        if (-not (Test-Path -LiteralPath $baseDir -ErrorAction Stop)) { return $false }
         $baseItem = Get-Item -LiteralPath $baseDir -Force -ErrorAction Stop
         if (($baseItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
 
@@ -60,13 +60,16 @@ function Test-IsUnderDirectory {
         foreach ($segment in @($relative -split '\\')) {
             if ([string]::IsNullOrWhiteSpace($segment)) { continue }
             $current = Join-Path $current $segment
-            if (Test-Path -LiteralPath $current) {
+            if (Test-Path -LiteralPath $current -ErrorAction Stop) {
                 $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
                 if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
             }
         }
         return $true
-    } catch { return $false }
+    } catch {
+        if ($FailOnInspectionError) { throw }
+        return $false
+    }
 }
 function Assert-PackagePath([string]$Path) {
     if (-not (Test-IsUnderDirectory -Path $Path -Directory $Root)) { throw "拒绝包外或包根路径：$Path" }
@@ -245,11 +248,6 @@ function Test-IsProtectedPath([string]$Path) {
     }
     return $false
 }
-function Test-LegacyOpenPyxlRootTemp($item) {
-    if ($null -eq $item -or $item.PSIsContainer) { return $false }
-    if ((Resolve-FullPath ([System.IO.Path]::GetDirectoryName($item.FullName))) -ne (Resolve-FullPath $Root)) { return $false }
-    return $item.Name -like 'openpyxl.*'
-}
 $PersistentHomeFilePaths = @(
     'auth.json','auth-account-json.json','auth-browser.json','auth-transition.block','logout-browser.block','logout-account_json.block','installation_id','mode','portable-extensions.toml','cap_sid'
 ) | ForEach-Object { Resolve-FullPath (Join-Path $Root ('home\' + $_)) }
@@ -274,9 +272,9 @@ function Test-ContainsProtectedPath([string]$Path) {
 }
 function Get-RemovableItems([string]$dir) {
     $out = New-Object System.Collections.Generic.List[object]
-    foreach ($child in (Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)) {
+    foreach ($child in (Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop)) {
         if (Test-IsProtectedPath $child.FullName) { continue }
-        if (-not (Test-IsUnderDirectory -Path $child.FullName -Directory $Root)) { continue }
+        if (-not (Test-IsUnderDirectory -Path $child.FullName -Directory $Root -FailOnInspectionError)) { continue }
         if (-not $child.PSIsContainer) {
             $childFullPath = Resolve-FullPath $child.FullName
             $homeRootForState = Resolve-FullPath (Join-Path $Root 'home')
@@ -288,7 +286,7 @@ function Get-RemovableItems([string]$dir) {
         } else {
             if (($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
             $expectedKeepPath = Resolve-FullPath (Join-Path $child.FullName '.keep')
-            $hasKeep = ($expectedKeepPath -in $ExpectedKeepFilePaths) -and (Test-Path -LiteralPath $expectedKeepPath -PathType Leaf)
+            $hasKeep = ($expectedKeepPath -in $ExpectedKeepFilePaths) -and (Test-Path -LiteralPath $expectedKeepPath -PathType Leaf -ErrorAction Stop)
             $mustRecurseSafely = $hasKeep -or (Test-ContainsProtectedPath $child.FullName) -or (Test-ContainsReparsePoint $child.FullName)
             if ($mustRecurseSafely) { foreach ($sub in (Get-RemovableItems $child.FullName)) { $out.Add($sub) } }
             else { $out.Add($child) }
@@ -316,8 +314,8 @@ function Test-ContainsReparsePoint([string]$Path) {
         }
         return $false
     } catch {
-        # 无法完整枚举时按“不安全”处理，避免 Remove-Item -Recurse 穿过未知目录结构。
-        return $true
+        # An incomplete scan is a plan failure, not an empty or protected tree.
+        throw
     }
 }
 
@@ -346,7 +344,7 @@ function Get-SafeTreeSnapshot([string]$Path) {
             }
             [void]$directories.Add($dirItem)
             foreach ($entry in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop)) {
-                if (-not (Test-IsUnderDirectory -Path $entry.FullName -Directory $Root)) {
+                if (-not (Test-IsUnderDirectory -Path $entry.FullName -Directory $Root -FailOnInspectionError)) {
                     return [pscustomobject]@{ Safe=$false; Reason=('outside:' + $entry.FullName); Directories=$directories.ToArray(); Files=$files.ToArray() }
                 }
                 if (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
@@ -366,7 +364,10 @@ function Get-SafeTreeSnapshot([string]$Path) {
 function Get-ItemSize($item) {
     if (-not $item.PSIsContainer) { return [long]$item.Length }
     $snapshot = Get-SafeTreeSnapshot $item.FullName
-    if (-not $snapshot.Safe) { return 0L }
+    if (-not $snapshot.Safe) {
+        if ($snapshot.Reason -like 'enumeration:*') { throw 'Unable to enumerate planned directory.' }
+        return 0L
+    }
     [long]$sum = 0L
     foreach ($file in @($snapshot.Files)) { $sum += [long]$file.Length }
     return $sum
@@ -442,6 +443,8 @@ function Remove-PortableItem($item) {
     if (Test-IsProtectedPath $path) { Write-Host "[跳过] 保护区：$path" -ForegroundColor DarkGray; return $false }
     if (-not (Test-IsUnderDirectory -Path $path -Directory $Root)) { Write-Host "[跳过] 拒绝清理包外路径：$path" -ForegroundColor Yellow; return $false }
     if (-not $item.PSIsContainer) {
+        # 包根文件不属于运行期缓存，不能根据文件名推断归属。
+        if ((Resolve-FullPath ([System.IO.Path]::GetDirectoryName($path))) -eq (Resolve-FullPath $Root)) { return $false }
         Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         return (-not (Test-Path -LiteralPath $path))
     }
@@ -471,16 +474,20 @@ Write-Host "  浏览器数据：清理 cache\browser（包括 Cookies、网站�
 if (-not $PreserveWork) { Write-Host "注意：本次会清理 work 工作区中的项目文件。" -ForegroundColor Red }
 
 $plan=@(); $grand=0L
-$rootItems=@(Get-ChildItem -LiteralPath $Root -Force -File -ErrorAction SilentlyContinue | Where-Object { Test-LegacyOpenPyxlRootTemp $_ })
-if ($rootItems.Count -gt 0) { $size=0L; foreach($it in $rootItems){$itemSize=Get-ItemSize $it; $it|Add-Member PortablePlannedSize ([long]$itemSize) -Force; $size+=$itemSize}; $plan += [pscustomobject]@{Dir='包根临时';Items=$rootItems;Count=$rootItems.Count;Size=$size}; $grand+=$size }
+try {
+# 仅枚举已定义的运行期目录；包根的用户工作簿等文件不进入清理计划。
 foreach ($d in $RuntimeDirs) {
     $p=Join-Path $Root $d
-    if (-not (Test-Path -LiteralPath $p)) { continue }
+    if (-not (Test-Path -LiteralPath $p -ErrorAction Stop)) { continue }
     Assert-PackagePath $p
     $items=@(Get-RemovableItems $p)
     if ($items.Count -eq 0) { continue }
     $size=0L; foreach($it in $items){$itemSize=Get-ItemSize $it; $it|Add-Member PortablePlannedSize ([long]$itemSize) -Force; $size+=$itemSize}
     $plan += [pscustomobject]@{Dir=$d;Items=$items;Count=$items.Count;Size=$size}; $grand+=$size
+}
+} catch {
+    Write-Host ("CLEANUP_PLAN_FAILED rows=" + $plan.Count + " (incomplete enumeration; no cleanup performed)") -ForegroundColor Red
+    exit 1
 }
 if ($plan.Count -eq 0) {
     if ($WhatIf) {

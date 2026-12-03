@@ -57,7 +57,7 @@ class ReleasePackageTests(unittest.TestCase):
             self.write(name, b"synthetic customer content\n")
         self.development_files = {
             ".gitignore", ".gitattributes", ".github/workflows/release.yml",
-            ".ac-trigger", "ci/last-run-summary.md", "ci/diagnostics/synthetic.json",
+            ".ac-trigger", ".ac-import", "ci/last-run-summary.md", "ci/diagnostics/synthetic.json",
             "DEVELOPMENT.md", "DEVELOPMENT-history-through-08ce8f92.md",
             "tool/release-httpx-inputs.py",
             "tests/test_synthetic.py", "tests/fixtures/synthetic.json",
@@ -206,7 +206,14 @@ class ReleasePackageTests(unittest.TestCase):
             return subprocess.run([sys.executable, "-B", str(script), *args],
                                   cwd=cwd, capture_output=True, timeout=30)
 
-        for args in ((), ("--version", "v0.163.0-portable.2")):
+        for mode in (("--check",), ()):
+            with self.subTest(missing_version=mode):
+                result = cli(*mode)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(b"--version", result.stderr)
+                self.assertEqual(result.stdout, b"")
+                self.assertFalse((self.root / "tmp").exists())
+        for args in (("--version", "v0.163.0-portable.1"), ("--version", "v0.163.0-portable.2")):
             with self.subTest(check=args):
                 result = cli("--check", *args)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -222,8 +229,8 @@ class ReleasePackageTests(unittest.TestCase):
                     self.assertEqual(result.stdout, b"")
                     self.assertIn(b"Release tag must match bundled Codex version", result.stderr)
                     self.assertFalse((self.root / "tmp").exists())
-        # Omitted labels still default to .1; an explicit valid .2 stays .2.
-        for args, revision in (((), 1), (("--version", "v0.163.0-portable.2"), 2)):
+        # Both explicitly requested labels must retain their exact revision.
+        for args, revision in ((("--version", "v0.163.0-portable.1"), 1), (("--version", "v0.163.0-portable.2"), 2)):
             with self.subTest(build=args):
                 result = cli(*args)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -240,12 +247,12 @@ class ReleasePackageTests(unittest.TestCase):
     def test_dirty_checkout_and_lfs_pointer_are_refused(self):
         self.write("README.md", b"uncommitted update\n")
         with self.assertRaisesRegex(ValueError, "Commit tracked changes"):
-            release.build_release(self.root)
+            release.build_release(self.root, "v0.163.0-portable.1")
         self.commit()
         self.write("extra.bin", release.LFS_HEADER + b"\noid sha256:synthetic\nsize 1\n")
         self.commit()
         with self.assertRaisesRegex(ValueError, "Unhydrated Git LFS pointer"):
-            release.build_release(self.root)
+            release.build_release(self.root, "v0.163.0-portable.1")
         self.assertFalse((self.root / "tmp").exists())
 
     def test_private_paths_collisions_and_links_are_rejected_before_content_read(self):
@@ -264,16 +271,16 @@ class ReleasePackageTests(unittest.TestCase):
         except OSError as error:
             self.skipTest(f"Hard links unavailable: {error}")
         with self.assertRaisesRegex(ValueError, "single-link"):
-            release.build_release(self.root)
+            release.build_release(self.root, "v0.163.0-portable.1")
 
     def test_runtime_identity_and_archive_integrity_are_checked(self):
         self.write("codex-code-mode-host.exe", native_exe() + b"modified")
         self.commit()
         with self.assertRaisesRegex(ValueError, "Runtime file is missing, altered"):
-            release.build_release(self.root)
+            release.build_release(self.root, "v0.163.0-portable.1")
         self.write("codex-code-mode-host.exe", native_exe())
         self.commit()
-        built = release.build_release(self.root)
+        built = release.build_release(self.root, "v0.163.0-portable.1")
         metadata = json.loads(Path(built["manifest"]).read_text(encoding="utf-8"))
         metadata["files"]["README.md"]["sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "Archive member digest differs"):
@@ -284,7 +291,7 @@ class ReleasePackageTests(unittest.TestCase):
         self.write(name, release.LFS_HEADER + b"\noid sha256:synthetic\nsize 1\n")
         self.commit()
         with self.assertRaisesRegex(ValueError, "Unhydrated Git LFS pointer"):
-            release.build_release(self.root)
+            release.build_release(self.root, "v0.163.0-portable.1")
         self.write(name, b"synthetic development content\n")
         self.commit()
         other = self.root.parent / "synthetic-excluded-source.txt"
@@ -295,30 +302,30 @@ class ReleasePackageTests(unittest.TestCase):
         except OSError as error:
             self.skipTest(f"Hard links unavailable: {error}")
         with self.assertRaisesRegex(ValueError, "single-link"):
-            release.build_release(self.root)
+            release.build_release(self.root, "v0.163.0-portable.1")
         self.assertFalse((self.root / "tmp").exists())
 
     def test_browser_inventory_and_payload_are_required(self):
         self.write(self.browser_executable, native_exe() + b"modified")
         self.commit()
         with self.assertRaisesRegex(ValueError, "Pinned browser payload has changed"):
-            release.build_release(self.root)
+            release.build_release(self.root, "v0.163.0-portable.1")
         self.write(self.browser_executable, native_exe())
         for extra in ("tool/automation/browsers/unpinned/extra.bin", "b01/unpinned.bin"):
             self.write(extra, b"synthetic extra browser")
             self.commit()
             with self.assertRaisesRegex(ValueError, "browser inventory differs"):
-                release.build_release(self.root)
+                release.build_release(self.root, "v0.163.0-portable.1")
             (self.root / extra).unlink()
         (self.root / self.browser_executable).unlink()
         self.commit()
         with self.assertRaisesRegex(ValueError, "browser inventory differs"):
-            release.build_release(self.root)
+            release.build_release(self.root, "v0.163.0-portable.1")
 
     def test_development_exclusion_is_case_insensitive_and_fails_closed(self):
         excluded = ["DEVELOPMENT.MD", "DEVELOPMENT-history-through-08ce8f92.md",
                     "Ci/diagnostics/log.txt", "Tests/fixture.json", ".GITHUB/workflows/a.yml",
-                    ".AC-TRIGGER", "TOOL/RELEASE-HTTPX-INPUTS.PY"]
+                    ".AC-TRIGGER", ".AC-IMPORT", "TOOL/RELEASE-HTTPX-INPUTS.PY"]
         retained = ["README.md", "tool/vendor/runtime/test.js", "home/skills/example/SKILL.md",
                     "tool/httpx-cli-manifest.json", "tool/python-packages.lock.txt", "login_json/.gitkeep"]
         actual, omitted = release.customer_files(excluded + retained)
@@ -327,6 +334,47 @@ class ReleasePackageTests(unittest.TestCase):
         for name in ("ci/../env.local.ps1", "tests/CON.txt", "logs/private.log", "work/ssh/keys/private"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 release.customer_files([name])
+
+    def test_archive_control_boundary_independent_of_manifest(self):
+        # Even an internally consistent manifest cannot admit a control.
+        for name in (".ac-trigger", ".AC-IMPORT", "ci/receipt.json",
+                     ".GitHub/workflows/a.yml", "Tests/fixture.json"):
+            with self.subTest(name=name):
+                archive = self.root / "synthetic.zip"
+                data = b"same bytes as dishonest manifest"
+                with zipfile.ZipFile(archive, "w") as zipped:
+                    zipped.writestr("Codex/" + name, data)
+                records = {name: {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}}
+                with self.assertRaisesRegex(ValueError, "Development control cannot be archived"):
+                    release.verify_zip(archive, records)
+                archive.unlink()
+        name = "tool/vendor/runtime/test.js"
+        data = b"retained dependency"
+        archive = self.root / "synthetic.zip"
+        with zipfile.ZipFile(archive, "w") as zipped:
+            zipped.writestr("Codex/" + name, data)
+        records = {name: {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}}
+        release.verify_zip(archive, records)
+        with zipfile.ZipFile(archive, "a") as zipped:
+            zipped.writestr("Codex/.ac-import", b"unlisted control")
+        with self.assertRaisesRegex(ValueError, "Development control cannot be archived"):
+            release.verify_zip(archive, records)
+        archive.unlink()
+
+    def test_build_cleanup_error_does_not_replace_primary_failure(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from unittest.mock import patch
+        primary = ValueError("synthetic build failure")
+        diagnostic = StringIO()
+        with patch.object(release.zipfile, "ZipFile", side_effect=primary), \
+             patch.object(release.shutil, "rmtree", side_effect=PermissionError("synthetic cleanup")), \
+             redirect_stderr(diagnostic):
+            with self.assertRaises(ValueError) as caught:
+                release.build_release(self.root, "v0.163.0-portable.1")
+        self.assertIs(caught.exception, primary)
+        self.assertIn("Release build cleanup also failed: PermissionError", diagnostic.getvalue())
+        self.assertIn("Release build cleanup also failed: PermissionError", primary.__notes__)
 
     def test_customer_selection_keeps_actual_runtime_and_documentation(self):
         # Read names only from Git, never recurse through local user state.

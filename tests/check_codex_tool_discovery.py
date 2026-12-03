@@ -41,7 +41,7 @@ DOCUMENT_MARKER = "PORTABLE_DOCUMENT_ROUNDTRIP_0172"
 DONE = "native-tool-discovery-ok"
 
 PROBE_PY = '''
-import importlib, os, pathlib, site, sys, tomllib
+import importlib, json, os, pathlib, site, subprocess, sys, tempfile, tomllib
 root = pathlib.Path(os.environ["CODEX_INSTALL_DIR"]).resolve()
 cfg = tomllib.loads((root / "home/config.toml").read_text(encoding="utf-8-sig"))
 expected = cfg["shell_environment_policy"]["set"]
@@ -95,6 +95,52 @@ for name in ("pip", "requests", "httpx", "bs4", "lxml", "pandas", "numpy", "open
     module = importlib.import_module(name)
     assert pathlib.Path(module.__file__).resolve().is_relative_to(root / "tool/python"), name
 print("BUNDLED_PYTHON_IMPORTS_OK", flush=True)
+# Record each configured name, not secrets. Equal inheritance is not proof that
+# a downstream tool actually consumes the value.
+print("R3_ENV_INHERITANCE=" + json.dumps({key: ("MATCH" if key + ":missing" not in different and not any(item.startswith(key + ":") for item in different) and key != "PSModulePath" else "SEPARATE_OR_UNRESOLVED") for key in sorted(expected)}, sort_keys=True), flush=True)
+assert pathlib.Path.home().resolve() == pathlib.Path(os.environ["USERPROFILE"]).resolve()
+assert pathlib.Path(tempfile.gettempdir()).resolve() == pathlib.Path(os.environ["TEMP"]).resolve()
+with tempfile.NamedTemporaryFile(prefix="portable-r3-", delete=True) as handle:
+    assert pathlib.Path(handle.name).resolve().is_relative_to(root)
+    handle.write(b"owned-temp")
+    handle.flush()
+node = root / "tool/node/node.exe"
+report = subprocess.run([str(node), "-e", "const o=require('node:os');console.log(JSON.stringify([o.homedir(),o.tmpdir()]))"], capture_output=True, encoding="utf-8", check=True, timeout=30)
+home, temp = json.loads(report.stdout)
+assert pathlib.Path(home).resolve() == pathlib.Path(os.environ["USERPROFILE"]).resolve()
+assert pathlib.Path(temp).resolve() == pathlib.Path(os.environ["TEMP"]).resolve()
+print("R3_NATIVE_CONSUMER=PYTHON_NODE_HOME_TEMP", flush=True)
+raw = subprocess.run([sys.executable, "-c", "import json,site,sys;print(json.dumps(dict(ignore_environment=sys.flags.ignore_environment,dont_write_bytecode=sys.dont_write_bytecode,no_user_site=sys.flags.no_user_site,enable_user_site=site.ENABLE_USER_SITE,pycache_prefix=sys.pycache_prefix,userbase=site.getuserbase())))"], capture_output=True, check=True, timeout=30)
+observed = json.loads(raw.stdout.decode("ascii", "strict"))
+flags = {k: observed[k] for k in ("ignore_environment","dont_write_bytecode","no_user_site","enable_user_site")}
+prefix_ok = bool(observed["pycache_prefix"]) and pathlib.Path(observed["pycache_prefix"]).resolve() == pathlib.Path(os.environ["PYTHONPYCACHEPREFIX"]).resolve()
+userbase_ok = bool(observed["userbase"]) and pathlib.Path(observed["userbase"]).resolve() == pathlib.Path(os.environ["PYTHONUSERBASE"]).resolve()
+print("R3_PYTHON_RAW_FLAGS=" + json.dumps(flags, sort_keys=True), flush=True)
+print("R3_PYTHONPYCACHEPREFIX=" + ("MATCH" if prefix_ok else "NOT_EFFECTIVE_IN_RAW_INTERPRETER"), flush=True)
+print("R3_PYTHONUSERBASE=" + ("MATCH" if userbase_ok else "NOT_EFFECTIVE_IN_RAW_INTERPRETER"), flush=True)
+assert flags == {"ignore_environment": 1, "dont_write_bytecode": True, "no_user_site": 1, "enable_user_site": False}, "Raw interpreter isolation flags differ"
+assert prefix_ok, "Raw interpreter pycache prefix differs"
+assert userbase_ok, "Raw interpreter userbase differs"
+cache = pathlib.Path(os.environ["COREPACK_HOME"]).resolve()
+assert cache == pathlib.Path(os.environ["XDG_CACHE_HOME"]).resolve() / "node/corepack"
+assert cache.is_relative_to(root / "tmp")
+(cache / "v1").mkdir(parents=True, exist_ok=True)
+(cache / "v1/owned.txt").write_text("owned", encoding="utf-8")
+decoy = root / "work/tool-probe/corepack-decoy/v1"
+decoy.mkdir(parents=True)
+(decoy / "sentinel.txt").write_text("keep", encoding="utf-8")
+env = dict(os.environ, COREPACK_HOME=str(decoy.parent), COREPACK_ENABLE_NETWORK="0")
+subprocess.run([str(node), str(root / "tool/node/portable-npm.js"), "corepack", "cache", "clean"], env=env, check=True, timeout=60)
+assert not (cache / "v1").exists()
+assert (decoy / "sentinel.txt").read_text(encoding="utf-8") == "keep"
+print("R3_NATIVE_CONSUMER=COREPACK_HOME_CACHE_CLEAN_DECOY_PRESERVED", flush=True)
+guard = [sys.executable, "-I", "-B", str(root / "tool/portable-adb.py"), "--check"]
+positive = subprocess.run(guard, capture_output=True, timeout=30)
+assert positive.returncode in (3, 4) and b"config=PASS temp=PASS native=NOT_RUN" in positive.stdout
+negative = subprocess.run(guard, env=dict(os.environ, ANDROID_USER_HOME=str(root.parent / "outside-android-decoy")), capture_output=True, timeout=30)
+assert negative.returncode == 2 and b"ADB_GUARD=REFUSED" in negative.stdout
+print("R3_ADB_CONFIG=" + positive.stdout.decode("ascii", "strict").strip() + "; negative=REFUSED; ADB_NATIVE=NOT_RUN", flush=True)
+print("R3_NODE_REPL_HISTORY=NOT_RUN_INTERACTIVE_TTY", flush=True)
 if different:
     raise SystemExit(9)
 '''
@@ -178,7 +224,7 @@ $savedModulePath = $env:PSModulePath
 try {
     $scopedModulePath = ($root + '\cache\powershell\modules;' + $PSHOME + '\Modules')
     $env:PSModulePath = $scopedModulePath
-    & ($root + '\tool\python\python.exe') -B -c 'import os,sys; assert os.environ["PSModulePath"] == sys.argv[1]; print("PSMODULEPATH_TASK_LOCAL_RESET=PASS")' $scopedModulePath
+    & ($root + '\tool\python\python.exe') -B ($root + '\work\tool-probe\argv-probe.py') module-path $scopedModulePath
     if ($LASTEXITCODE -ne 0) { throw ('Scoped module path probe exit=' + $LASTEXITCODE) }
 } finally {
     $env:PSModulePath = $savedModulePath
@@ -217,7 +263,7 @@ Observe 'ITEM' { (Get-Item -LiteralPath $target -ErrorAction Stop).FullName }
 Observe 'READ' { Get-Content -LiteralPath $target -TotalCount 1 -ErrorAction Stop }
 Observe 'SKILL_READ' { Get-Content -LiteralPath ($expectedRoot + '\home\skills\browser-debug\SKILL.md') -TotalCount 2 -ErrorAction Stop }
 Observe 'NATIVE_FILE' {
-    & ($expectedRoot + '\tool\python\python.exe') -B -c 'import os,sys; print("NATIVE_FILE_EXISTS="+str(os.path.isfile(sys.argv[1]))); print("NATIVE_CWD="+ascii(os.getcwd())); sys.exit(0 if os.path.isfile(sys.argv[1]) else 2)' $target
+    & ($expectedRoot + '\tool\python\python.exe') -B ($work + '\tool-probe\argv-probe.py') file-exists $target
     if ($LASTEXITCODE -ne 0) { throw ('Python native file check exit=' + $LASTEXITCODE) }
 }
 Observe 'SET_LOCATION' { Set-Location -LiteralPath $work -ErrorAction Stop; (Get-Location).Path }
@@ -504,7 +550,7 @@ def handler_for(fixture, mode):
                 command = ("& (Join-Path $env:CODEX_INSTALL_DIR 'tool/python/python.exe') -B "
                            "(Join-Path $env:CODEX_INSTALL_DIR 'work/tool-probe/documents.py'); exit $LASTEXITCODE")
             args = {"cmd": command, "workdir": str(fixture / "work"), "login": False,
-                    "yield_time_ms": 30000, "max_output_tokens": 7000}
+                    "yield_time_ms": 30000, "max_output_tokens": 11000}
             custom = next(((ns, t) for ns, t in entries
                            if t.get("type") == "custom" and t.get("name") == "exec"), None)
             if custom:
@@ -536,7 +582,7 @@ def handler_for(fixture, mode):
             return item
         outputs = m.call_output(body, "portable-probe")
         evidence = json.dumps(outputs, ensure_ascii=False)
-        print("NATIVE_TOOL_OUTPUT=" + evidence[:26000], flush=True)
+        print("NATIVE_TOOL_OUTPUT=" + evidence[:60000], flush=True)
         assert expected in evidence, "Real tool output did not contain success marker: " + expected
         assert "ENV_DIFFERENCES=" not in evidence, "Actual child environment differs from generated policy"
         if mode in {"normal", "unknown"}:
@@ -557,6 +603,11 @@ def handler_for(fixture, mode):
                 "TOOL_CONFIG_EFFECTIVE=NPM_CONFIG_GLOBALCONFIG",
                 "PSMODULEPATH_ISOLATION=", "PSMODULEPATH_TASK_LOCAL_RESET=PASS",
                 "ADB_PORTABLE_EXECUTION=BLOCKED_",
+                "R3_ENV_INHERITANCE=", "R3_NATIVE_CONSUMER=PYTHON_NODE_HOME_TEMP",
+                "R3_NATIVE_CONSUMER=COREPACK_HOME_CACHE_CLEAN_DECOY_PRESERVED", "R3_ADB_CONFIG=ADB_GUARD=BLOCKED_",
+                "config=PASS temp=PASS native=NOT_RUN; negative=REFUSED; ADB_NATIVE=NOT_RUN",
+                "R3_PYTHON_RAW_FLAGS=", "R3_PYTHONPYCACHEPREFIX=MATCH", "R3_PYTHONUSERBASE=MATCH",
+                "R3_NODE_REPL_HISTORY=NOT_RUN_INTERACTIVE_TTY",
             )
             missing = [marker for marker in required if marker not in evidence]
             assert not missing, "Required native diagnostics failed: " + ", ".join(missing)
@@ -617,7 +668,7 @@ def main():
         bat = "\u542f\u52a8Codex.bat"
         for relative in ("env.ps1", "run-codex.ps1", bat, "tool/runtime-manifest.json",
                          "tool/portable-process.ps1", "tool/python", "tool/node", "tool/bin",
-                         "tool/android/platform-tools", "home/skills", *manifest["files"]):
+                         "tool/android/platform-tools", "tool/portable-adb.py", "home/skills", *manifest["files"]):
             m.copy_input(relative, fixture)
         if mode in {"browser", "browser-check"}:
             m.copy_input("tool/automation", fixture)
@@ -629,6 +680,10 @@ def main():
         (fixture / "codex-resources").mkdir()
         probe = fixture / "work/tool-probe"
         probe.mkdir(parents=True)
+        argv_probe = Path(__file__).absolute().with_name("r3_native_argv.py")
+        for part in (*reversed(argv_probe.parents), argv_probe):
+            m.ordinary(part)
+        shutil.copyfile(argv_probe, probe / "argv-probe.py")
         (probe / "probe.py").write_text(PROBE_PY, encoding="utf-8")
         (probe / "probe.ps1").write_text(RESOLUTION_PS, encoding="utf-8-sig")
         (probe / "browser.ps1").write_text(BROWSER_PS, encoding="utf-8-sig")

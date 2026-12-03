@@ -11,7 +11,7 @@ function Assert-True {
     if (-not $Value) { throw $Message }
 }
 
-foreach ($Mode in @('npm', 'npx')) {
+foreach ($Mode in @('npm', 'npx', 'corepack')) {
     $Cmd = [IO.File]::ReadAllText((Join-Path $NodeDirectory ($Mode + '.cmd')))
     Assert-True ($Cmd.Contains('setlocal DisableDelayedExpansion')) 'CMD must disable delayed expansion'
     $GuardPosition = $Cmd.IndexOf('powershell.exe')
@@ -69,6 +69,9 @@ function Invoke-PortableNpmFixture {
     $Start.CreateNoWindow = $true
     $Start.RedirectStandardOutput = $true
     $Start.RedirectStandardError = $true
+    # Node's redirected stdout is UTF-8. Do not decode Chinese path output
+    # using the runner's OEM/ANSI default or silently replace invalid bytes.
+    $Start.StandardOutputEncoding = New-Object Text.UTF8Encoding($false, $true)
     foreach ($Name in @('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA',
                         'ALLUSERSPROFILE', 'PUBLIC', 'TEMP', 'TMP', 'TMPDIR',
                         'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME')) {
@@ -80,6 +83,13 @@ function Invoke-PortableNpmFixture {
     $Start.EnvironmentVariables['NPM_CONFIG_PREFIX'] = Join-Path $RuntimeDirectory 'npm-prefix'
     $Start.EnvironmentVariables['NPM_CONFIG_USERCONFIG'] = Join-Path $RuntimeDirectory 'npm-user.rc'
     $Start.EnvironmentVariables['NPM_CONFIG_GLOBALCONFIG'] = Join-Path $RuntimeDirectory 'npm-global.rc'
+    if ($Entry.StartsWith('corepack')) {
+        $Start.EnvironmentVariables['XDG_CACHE_HOME'] = $CorepackSession
+        $Start.EnvironmentVariables['COREPACK_HOME'] = $CorepackDecoy
+        $Start.EnvironmentVariables['COREPACK_ENV_FILE'] = Join-Path $Fixture 'untrusted-corepack.env'
+        $Start.EnvironmentVariables['COREPACK_ENABLE_NETWORK'] = '0'
+        $Start.EnvironmentVariables['COREPACK_INTEGRITY_KEYS'] = '0'
+    }
     # If a shim forgets to clear startup injection, even --version will fail.
     $Start.EnvironmentVariables['NODE_OPTIONS'] = '--require="' + $InjectionScript + '"'
     $Process = New-Object Diagnostics.Process
@@ -118,7 +128,13 @@ try {
     foreach ($Path in @($WorkDirectory, $RuntimeDirectory, $ExplicitPrefix)) {
         $null = New-Item -ItemType Directory -Force -Path $Path
     }
+    $CorepackSession = Join-Path $Scratch ('session-state-' + [guid]::NewGuid().ToString('N') + '\xdg-cache')
+    $CorepackDecoy = Join-Path $Fixture 'decoy-corepack'
+    $CorepackReal = Join-Path $CorepackSession 'node\corepack'
     $Encoding = New-Object Text.UTF8Encoding($false)
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $CorepackDecoy 'v1')
+    [IO.File]::WriteAllText((Join-Path $CorepackDecoy 'v1\sentinel.txt'), 'keep', $Encoding)
+    [IO.File]::WriteAllText((Join-Path $Fixture 'untrusted-corepack.env'), ('COREPACK_HOME=' + $CorepackDecoy), $Encoding)
     foreach ($Name in @('npm-user.rc', 'npm-global.rc')) {
         [IO.File]::WriteAllText((Join-Path $RuntimeDirectory $Name), '', $Encoding)
     }
@@ -152,11 +168,21 @@ try {
     Write-Output 'PASS npm bootstrap checks ancestors before following a junction'
     $InjectionScript = Join-Path $Fixture 'forbidden-startup.js'
     [IO.File]::WriteAllText($InjectionScript, 'throw new Error("npm shim did not remove NODE_OPTIONS");', $Encoding)
-    foreach ($Entry in @('npm.cmd', 'npx.cmd', 'npm.ps1', 'npx.ps1')) {
+    foreach ($Entry in @('npm.cmd', 'npx.cmd', 'npm.ps1', 'npx.ps1', 'corepack.cmd', 'corepack.ps1')) {
         $Result = Invoke-PortableNpmFixture $Entry @('--version')
         Assert-True ($Result.ExitCode -eq 0 -and $Result.Output -match '^\d+\.\d+\.\d+$') "$Entry --version failed: $($Result.Error)"
         $Passed++
         Write-Output "PASS $Entry --version with hostile startup options removed"
+    }
+    foreach ($Entry in @('corepack.cmd', 'corepack.ps1')) {
+        $Cache = Join-Path $CorepackReal 'v1'
+        $null = New-Item -ItemType Directory -Force -Path $Cache
+        [IO.File]::WriteAllText((Join-Path $Cache 'owned.txt'), 'remove', $Encoding)
+        $Result = Invoke-PortableNpmFixture $Entry @('cache', 'clean')
+        Assert-True ($Result.ExitCode -eq 0 -and -not (Test-Path -LiteralPath $Cache)) "$Entry cache clean did not consume the owned session cache"
+        Assert-True (([IO.File]::ReadAllText((Join-Path $CorepackDecoy 'v1\sentinel.txt'))) -ceq 'keep') "$Entry followed ambient COREPACK_HOME"
+        $Passed++
+        Write-Output "PASS $Entry COREPACK_HOME actual cache clean, decoy preserved"
     }
     foreach ($Entry in @('npm.cmd', 'npm.ps1')) {
         $Result = Invoke-PortableNpmFixture $Entry @('prefix')
@@ -171,6 +197,10 @@ try {
         Write-Output "PASS $Entry package cwd, explicit prefix and external-prefix rejection"
     }
 } finally {
+    if ($null -ne $CorepackSession) {
+        $SessionRoot = Split-Path -Parent $CorepackSession
+        if (Test-Path -LiteralPath $SessionRoot) { Remove-Item -LiteralPath $SessionRoot -Recurse -Force }
+    }
     if ($null -ne $Fixture -and (Test-Path -LiteralPath $Fixture)) {
         Remove-Item -LiteralPath $Fixture -Recurse -Force
     }

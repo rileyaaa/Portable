@@ -47,8 +47,9 @@ function portableEnvironment(root, inherited) {
     XDG_STATE_HOME: 'localappdata/state', XDG_CACHE_HOME: 'cache/xdg',
     NPM_CONFIG_CACHE: 'cache/npm', NPM_CONFIG_PREFIX: 'cache/npm-prefix',
     NPM_CONFIG_USERCONFIG: 'home-runtime/.npmrc', NPM_CONFIG_GLOBALCONFIG: 'cache/npm/global.npmrc',
+    NODE_REPL_HISTORY: 'home-runtime/.node_repl_history',
   };
-  const files = new Set(['NPM_CONFIG_USERCONFIG', 'NPM_CONFIG_GLOBALCONFIG']);
+  const files = new Set(['NPM_CONFIG_USERCONFIG', 'NPM_CONFIG_GLOBALCONFIG', 'NODE_REPL_HISTORY']);
   // Preserve the main launcher's package-local session caches. A stale inherited
   // path is replaced without probing that old/outside location.
   for (const [key, relative] of Object.entries(values)) {
@@ -65,6 +66,29 @@ function portableEnvironment(root, inherited) {
     if (/^(NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|NODE_COMPILE_CACHE|NODE_V8_COVERAGE|NODE_REDIRECT_WARNINGS|OPENSSL_CONF|SSL_CERT_FILE|SSL_CERT_DIR)$/i.test(key)) delete env[key];
   }
   env.NPM_CONFIG_UPDATE_NOTIFIER = 'false';
+  return env;
+}
+
+// Corepack 0.35 checks COREPACK_HOME before XDG_CACHE_HOME and reads
+// COREPACK_ENV_FILE during project discovery. Inherit only the launcher's
+// exact session-cache layout; never let an ambient value select a deletion
+// target or configuration file. This is not a sandbox for arbitrary CLI
+// arguments, project scripts, or direct invocation of upstream JS files.
+function corepackEnvironment(root, inherited) {
+  const env = portableEnvironment(root, inherited);
+  const cache = path.relative(root, env.XDG_CACHE_HOME).split(path.sep).join('/');
+  const base = /^tmp\/session-state-[0-9a-f]{32}\/xdg-cache$/i.test(cache)
+    ? env.XDG_CACHE_HOME : path.join(root, 'cache', 'xdg');
+  const home = inside(root, path.join(base, 'node', 'corepack'), {directory: true});
+  inside(root, path.join(home, 'v1'), {directory: true});
+  inside(root, path.join(home, 'lastKnownGood.json'));
+  for (const key of Object.keys(env)) {
+    if (/^(COREPACK_HOME|COREPACK_ENV_FILE|COREPACK_INTEGRITY_KEYS|COREPACK_ENABLE_UNSAFE_CUSTOM_URLS)$/i.test(key))
+      delete env[key];
+  }
+  env.COREPACK_HOME = home;
+  env.COREPACK_ENV_FILE = '0';
+  env.COREPACK_ENABLE_UNSAFE_CUSTOM_URLS = '0';
   return env;
 }
 
@@ -164,12 +188,21 @@ async function main() {
     inside(root, path.join(root, marker), {required: true});
   const npmPath = path.join(__dirname, 'node_modules/npm');
   const [mode, ...args] = process.argv.slice(2);
-  if (!['npm', 'npx'].includes(mode)) throw new Error('Use npm or npx');
-  const cliPath = inside(root, path.join(npmPath, 'bin', `${mode}-cli.js`), {required: true});
+  if (!['npm', 'npx', 'corepack'].includes(mode)) throw new Error('Use npm, npx or corepack');
+  const corepack = mode === 'corepack';
+  const cliPath = inside(root, corepack ? path.join(__dirname, 'node_modules/corepack/dist/corepack.js')
+    : path.join(npmPath, 'bin', `${mode}-cli.js`), {required: true});
   inside(root, process.cwd(), {directory: true, required: true});
-  const environment = portableEnvironment(root, process.env);
+  const environment = corepack ? corepackEnvironment(root, process.env) : portableEnvironment(root, process.env);
   for (const key of Object.keys(process.env)) if (!(key in environment)) delete process.env[key];
   Object.assign(process.env, environment);
+  if (corepack) {
+    for (const file of ['package.json', 'dist/lib/corepack.cjs'])
+      inside(root, path.join(__dirname, 'node_modules/corepack', file), {required: true});
+    process.argv = [process.execPath, cliPath, ...args];
+    require(cliPath);
+    return;
+  }
   inside(root, path.join(npmPath, 'package.json'), {required: true});
   const configEntry = inside(root, path.join(npmPath, 'node_modules/@npmcli/config/lib/index.js'), {required: true});
   const definitionsEntry = inside(root, path.join(npmPath, 'node_modules/@npmcli/config/lib/definitions/index.js'), {required: true});
@@ -188,4 +221,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = {inside, portableEnvironment, planArguments, npxOptionCount, preflightConfigFiles};
+module.exports = {inside, portableEnvironment, corepackEnvironment, planArguments, npxOptionCount, preflightConfigFiles};

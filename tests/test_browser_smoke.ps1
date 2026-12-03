@@ -6,11 +6,48 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
 }
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'tool/automation/portable-automation.ps1')
-$owned = New-AutomationDirectory -Root $root -Path (Join-Path $root ('tmp\browser-release-' + [Guid]::NewGuid().ToString('N')))
-$fixture = New-AutomationDirectory -Root $root -Path (Join-Path $owned 'Portable relocated')
+$owned = $null
+$ownedBirth = $null
+$primaryError = $null
+$ownedPath = Join-Path $root ('tmp\browser-release-' + [Guid]::NewGuid().ToString('N'))
 $utf8 = New-Object Text.UTF8Encoding($false)
 $engine = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$isolationPhaseTrace = $env:PORTABLE_BROWSER_ISOLATION_TRACE -ceq '1'
+function Write-BrowserIsolationPhase([string]$Phase) {
+    if ($isolationPhaseTrace) {
+        # Only phase markers for this owned synthetic fixture; no external file reads.
+        [Console]::WriteLine(('R3_BROWSER_SMOKE_PHASE={0} utc_ms={1}' -f $Phase, [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()))
+    }
+}
+function Test-SmokeSharingViolation([Exception]$ErrorException) {
+    # Only ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION qualify.
+    for ($cause = $ErrorException; $null -ne $cause; $cause = $cause.InnerException) {
+        if ($cause -is [IO.IOException] -and ($cause.HResult -band 0xffff) -in @(32, 33)) {
+            return $true
+        }
+    }
+    return $false
+}
 try {
+    if ($isolationPhaseTrace) {
+        $tmpRoot = Assert-AutomationPath -Root $root -Path (Join-Path $root 'tmp') -Directory
+        $smokeHost = Assert-AutomationPath -Root $tmpRoot -Path $env:TEMP -Directory
+        if ((Split-Path -Parent $smokeHost) -ine $tmpRoot -or
+            (Split-Path -Leaf $smokeHost) -cnotmatch '^smoke-host-[0-9a-f]{32}$' -or
+            $smokeHost -ieq $ownedPath) { throw 'Expected a separate owned browser smoke host directory.' }
+        foreach ($name in @('TEMP','TMP','TMPDIR','LOCALAPPDATA','USERPROFILE','HOME','APPDATA')) {
+            if ([Environment]::GetEnvironmentVariable($name, 'Process') -ine $smokeHost) {
+                throw ('Browser smoke host environment differs: ' + $name)
+            }
+        }
+        [Console]::WriteLine('R3_BROWSER_SMOKE_CHILD_ENV=PASS keys=7')
+    }
+    $null = Assert-AutomationPath -Root $root -Path $ownedPath -Directory -MayNotExist
+    if (Test-Path -LiteralPath $ownedPath) { throw 'Browser fixture path already exists.' }
+    $owned = New-AutomationDirectory -Root $root -Path $ownedPath
+    $ownedBirth = (Get-Item -LiteralPath $owned -Force).CreationTimeUtc.Ticks
+    $fixture = New-AutomationDirectory -Root $root -Path (Join-Path $owned 'Portable relocated')
+    Write-BrowserIsolationPhase 'fixture-setup-begin'
     foreach ($relative in @('env.ps1', 'run-codex.ps1', '清理缓存.ps1', 'tool/portable-process.ps1',
         'tool/automation/portable-automation.ps1', 'tool/automation/start-browser.ps1',
         'tool/automation/browser-task.js', 'tool/automation/browser-bridge.js',
@@ -181,7 +218,11 @@ module.exports = async ({context}) => ({
     $expected = (Get-Content -LiteralPath (Join-Path $fixture 'tool\automation\versions.json') -Raw | ConvertFrom-Json).browser.version
     # Exercise a fresh extraction: the production wrapper must create safe tmp.
     if (Test-Path -LiteralPath (Join-Path $fixture 'tmp')) { throw 'Browser fixture must start without tmp.' }
+    if ($isolationPhaseTrace) { [Console]::WriteLine('R3_BROWSER_SMOKE_FIXTURE_TMP=ABSENT_BEFORE_FIRST_WRAPPER') }
+    Write-BrowserIsolationPhase 'fixture-setup-end'
+    Write-BrowserIsolationPhase 'first-wrapper-begin'
     $output = & $engine -NoProfile -ExecutionPolicy Bypass -File $entry -Workspace $workspace -TaskScript $first -TaskAuthorized -TaskTimeoutSec 120
+    Write-BrowserIsolationPhase 'first-wrapper-end'
     if ($LASTEXITCODE -ne 0) { throw ('First real browser task failed; exit=' + $LASTEXITCODE) }
     [void](Assert-AutomationPath -Root $fixture -Path (Join-Path $fixture 'tmp') -Directory)
     $result = ($output -join "`n") | ConvertFrom-Json
@@ -192,7 +233,9 @@ module.exports = async ({context}) => ({
     if ((Get-Item -LiteralPath $screenshot).Length -le 0) { throw 'Browser screenshot is empty.' }
     $browserState = Join-Path $fixture 'cache\browser'
     Assert-AutomationTree -Root $fixture -Path $browserState
+    Write-BrowserIsolationPhase 'second-wrapper-begin'
     $output = & $engine -NoProfile -ExecutionPolicy Bypass -File $entry -Workspace $workspace -TaskScript $second -TaskAuthorized -TaskTimeoutSec 120
+    Write-BrowserIsolationPhase 'second-wrapper-end'
     if ($LASTEXITCODE -ne 0) { throw 'Second real browser task failed.' }
     $result = ($output -join "`n") | ConvertFrom-Json
     if ($result.cookie -cne 'persisted') {
@@ -203,11 +246,45 @@ module.exports = async ({context}) => ({
     Write-Output 'PASS real converter UI preserves wrapped arrays and prototype-named mapping fields'
     Write-Output 'PASS real browser vault large roundtrip, wrong-password preservation and cancelled import'
     $cleaner = Join-Path $fixture '清理缓存.ps1'
+    Write-BrowserIsolationPhase 'cleaner-begin'
     & $engine -NoProfile -ExecutionPolicy Bypass -File $cleaner -Yes
+    Write-BrowserIsolationPhase 'cleaner-end'
     if ($LASTEXITCODE -ne 0) { throw 'Fixture cache cleaner failed.' }
     if (Test-Path -LiteralPath $browserState) { throw 'Cache cleaner retained browser state.' }
     if (-not (Test-Path -LiteralPath $screenshot)) { throw 'Cache cleaner removed preserved work output.' }
     Write-Output 'PASS explicit cache cleanup removes browser profile while preserving work output'
+} catch {
+    $primaryError = $_
+    throw
 } finally {
-    Remove-AutomationSession -Root $root -Path $owned
+    if ($null -ne $owned) {
+        try {
+            Write-BrowserIsolationPhase 'fixture-cleanup-begin'
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+                # Recheck the original owned directory and tree on every attempt,
+                # including after partial removal. No broad path or error retry.
+                $checkedOwned = Assert-AutomationPath -Root $root -Path $owned -Directory
+                if ($checkedOwned -ine $ownedPath -or $null -eq $ownedBirth -or
+                    (Get-Item -LiteralPath $checkedOwned -Force).CreationTimeUtc.Ticks -ne $ownedBirth) {
+                    throw 'Browser fixture directory is no longer owned.'
+                }
+                try {
+                    Remove-AutomationSession -Root $root -Path $checkedOwned
+                    break
+                } catch {
+                    if ($attempt -ge 3 -or -not (Test-SmokeSharingViolation $_.Exception)) { throw }
+                    [Console]::WriteLine(('R3_BROWSER_FIXTURE_CLEANUP_RETRY attempt={0}' -f ($attempt + 1)))
+                    Start-Sleep -Milliseconds (200 * $attempt)
+                }
+            }
+            Write-BrowserIsolationPhase 'fixture-cleanup-end'
+        } catch {
+            if ($null -eq $primaryError) { throw }
+            # Preserve the terminating primary ErrorRecord. The secondary note
+            # is diagnostic only; it never converts the primary failure to PASS.
+            $cleanupKind = $_.Exception.GetType().Name
+            $cleanupCode = $_.Exception.HResult -band 0xffff
+            [Console]::Error.WriteLine(('R3_BROWSER_FIXTURE_CLEANUP_SECONDARY type={0} code={1}' -f $cleanupKind, $cleanupCode))
+        }
+    }
 }

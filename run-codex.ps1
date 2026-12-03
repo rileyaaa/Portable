@@ -69,6 +69,11 @@ function Invoke-CodexOfficialAccountLogin {
 }
 
 $Root = Find-CodexPortableRoot $LauncherDir
+if ($Root.Contains(';')) {
+    Write-Host 'Safety stop: package root contains a semicolon. Move the package to a directory without semicolons.' -ForegroundColor Red
+    Write-Host '便携包目录不能包含分号，请移动到不含分号的目录后重新启动。' -ForegroundColor Red
+    exit 3
+}
 $RootItem = Get-Item -LiteralPath $Root -Force -ErrorAction Stop
 if (($RootItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
     Write-Host "Codex Portable 根目录本身是 junction/symlink/reparse point，无法证明物理路径仍在便携包内；本次启动已拒绝。" -ForegroundColor Red
@@ -77,8 +82,8 @@ if (($RootItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
 
 # Environment variables named SystemRoot/WINDIR/ComSpec are caller-controlled.
 # Query the OS instead of trusting them when rebuilding child PATH/system tools.
-# This happens after PowerShell has started; the BAT pre-bootstrap limitation
-# must be audited separately and is NOT a substitute for a native OS sandbox.
+# The launcher BAT also derives its pre-bootstrap engine from the running CMD.
+# A direct PowerShell entry has already started its own engine.
 function Get-CodexTrustedWindowsRoot {
     $windows = [IO.Path]::GetFullPath([Environment]::GetFolderPath('Windows')).TrimEnd('\')
     if ($windows -notmatch '^[A-Za-z]:\\' -or $windows.Substring(2).Contains(':') -or
@@ -182,6 +187,7 @@ function Assert-PortablePath {
     param([string]$Name, [string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path)) { return }
     if (-not (Test-IsUnderDirectory -Path $Path -Directory $Root)) {
+        if ($null -ne (Get-Variable -Name PortableLifecycleExitCode -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) { throw 'Post-child path validation failed.' }
         Write-Host "$Name 必须位于当前 Codex 目录内，拒绝越界路径：$Path" -ForegroundColor Red
         exit 1
     }
@@ -194,6 +200,7 @@ function Assert-PortableRegularInputFile {
     param([string]$Name, [string]$Path)
     Assert-PortablePath $Name $Path
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        if ($null -ne (Get-Variable -Name PortableLifecycleExitCode -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) { throw 'Post-child input validation failed.' }
         Write-Host "$Name 不存在或不是普通文件：$Path" -ForegroundColor Red
         exit 3
     }
@@ -202,10 +209,12 @@ function Assert-PortableRegularInputFile {
         $linkTypeProperty = $item.PSObject.Properties['LinkType']
         $linkType = if ($null -ne $linkTypeProperty) { [string]$linkTypeProperty.Value } else { "" }
         if ($linkType -eq 'HardLink' -or ([string]$item.Mode).Contains('l')) {
+            if ($null -ne (Get-Variable -Name PortableLifecycleExitCode -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) { throw 'Post-child input validation failed.' }
             Write-Host "$Name 拒绝 hardlink/link 输入文件：$Path" -ForegroundColor Red
             exit 3
         }
     } catch {
+        if ($null -ne (Get-Variable -Name PortableLifecycleExitCode -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) { throw 'Post-child input inspection failed.' }
         Write-Host "$Name 无法安全确认文件链接类型：$Path" -ForegroundColor Red
         exit 3
     }
@@ -442,8 +451,11 @@ function Assert-PinnedCodexExecutable {
 # 旧版本为未使用工具链留下的 cache 骨架只在“整棵树无 reparse 且没有真实文件（仅 .keep/空目录）”时删除。
 # 不使用 Get-ChildItem/Remove-Item -Recurse 作为安全边界，避免内部 junction/symlink 被递归跟随。
 function Inspect-PortableTree {
-    param([string]$Path)
-    Assert-PortablePath "tree" $Path
+    param([string]$Path, [switch]$ReportUnsafe)
+    if (-not $ReportUnsafe) { Assert-PortablePath "tree" $Path }
+    if (-not (Test-IsUnderDirectory -Path $Path -Directory $Root)) {
+        return [pscustomobject]@{ Safe=$false; Reparse=$Path; Directories=@(); Files=@() }
+    }
     $dirs = New-Object System.Collections.Generic.List[string]
     $files = New-Object System.Collections.Generic.List[string]
     $stack = New-Object 'System.Collections.Generic.Stack[string]'
@@ -451,8 +463,11 @@ function Inspect-PortableTree {
     try {
         while ($stack.Count -gt 0) {
             $dir = $stack.Pop()
+            if (-not (Test-IsUnderDirectory -Path $dir -Directory $Root)) {
+                return [pscustomobject]@{ Safe=$false; Reparse=$dir; Directories=@($dirs); Files=@($files) }
+            }
             $dirItem = Get-Item -LiteralPath $dir -Force -ErrorAction Stop
-            if (($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            if (-not $dirItem.PSIsContainer -or ($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
                 return [pscustomobject]@{ Safe=$false; Reparse=$dir; Directories=@($dirs); Files=@($files) }
             }
             [void]$dirs.Add($dir)
@@ -460,7 +475,10 @@ function Inspect-PortableTree {
                 if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
                     return [pscustomobject]@{ Safe=$false; Reparse=$entry.FullName; Directories=@($dirs); Files=@($files) }
                 }
-                Assert-PortablePath "tree entry" $entry.FullName
+                if (-not $ReportUnsafe) { Assert-PortablePath "tree entry" $entry.FullName }
+                if (-not (Test-IsUnderDirectory -Path $entry.FullName -Directory $Root)) {
+                    return [pscustomobject]@{ Safe=$false; Reparse=$entry.FullName; Directories=@($dirs); Files=@($files) }
+                }
                 if ($entry.PSIsContainer) { $stack.Push($entry.FullName) } else { [void]$files.Add($entry.FullName) }
             }
         }
@@ -495,19 +513,61 @@ function Remove-PortableEmptyTree {
 # directory entry is safe because Remove-Item does not open/follow its target.
 function Remove-PortableSessionTree {
     param([string]$Path)
-    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) { return }
-    $inspection = Inspect-PortableTree -Path $Path
-    if (-not $inspection.Safe) {
-        $detail = if (-not [string]::IsNullOrWhiteSpace([string]$inspection.Reparse)) { $inspection.Reparse } else { [string]$inspection.Error }
-        Write-Host "会话缓存包含 reparse/无法完整验证，拒绝递归清理并留给清理缓存工具处理：$Path $detail" -ForegroundColor DarkYellow
-        return
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $true }
+    try {
+        $full = [IO.Path]::GetFullPath($Path)
+        $parent = [IO.Path]::GetDirectoryName($full)
+        if ($parent -ine (Join-Path $Root 'tmp') -or [IO.Path]::GetFileName($full) -cnotmatch '^session-state-[0-9a-f]{32}$' -or
+            -not (Test-IsUnderDirectory -Path $full -Directory $Root)) {
+            Write-Host "会话缓存路径不安全，拒绝清理：$Path" -ForegroundColor DarkYellow
+            return $false
+        }
+        try { $attributes = [IO.File]::GetAttributes($full) }
+        catch [IO.FileNotFoundException] { return $true }
+        catch [IO.DirectoryNotFoundException] { return $true }
+        if (($attributes -band [IO.FileAttributes]::Directory) -eq 0 -or
+            ($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            Write-Host "会话缓存不是普通目录，拒绝清理：$Path" -ForegroundColor DarkYellow
+            return $false
+        }
+        $inspection = Inspect-PortableTree -Path $full -ReportUnsafe
+        if (-not $inspection.Safe) {
+            Write-Host "会话缓存包含 reparse/无法完整验证，拒绝清理并保留：$Path" -ForegroundColor DarkYellow
+            return $false
+        }
+        foreach ($file in @($inspection.Files)) {
+            if (-not (Test-IsUnderDirectory -Path $file -Directory $full)) { throw 'Unsafe session file during cleanup.' }
+            $item = Get-Item -LiteralPath $file -Force -ErrorAction Stop
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Session file changed type.' }
+            Remove-Item -LiteralPath $file -Force -ErrorAction Stop
+        }
+        foreach ($dir in @($inspection.Directories | Where-Object { -not $_.Equals($full,[StringComparison]::OrdinalIgnoreCase) } | Sort-Object { $_.Length } -Descending)) {
+            if (-not (Test-IsUnderDirectory -Path $dir -Directory $full)) { throw 'Unsafe session directory during cleanup.' }
+            $item = Get-Item -LiteralPath $dir -Force -ErrorAction Stop
+            if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+                @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop).Count -ne 0) { throw 'Session directory is not empty and ordinary.' }
+            [IO.Directory]::Delete($dir, $false)
+        }
+        if (-not (Test-IsUnderDirectory -Path $full -Directory $Root)) { throw 'Unsafe session root during cleanup.' }
+        $item = Get-Item -LiteralPath $full -Force -ErrorAction Stop
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+            @(Get-ChildItem -LiteralPath $full -Force -ErrorAction Stop).Count -ne 0) { throw 'Session root is not empty and ordinary.' }
+        [IO.Directory]::Delete($full, $false)
+        return $true
+    } catch {
+        Write-Host ("会话缓存清理失败：" + $_.Exception.Message) -ForegroundColor DarkYellow
+        return $false
     }
-    foreach ($file in @($inspection.Files)) { Remove-Item -LiteralPath $file -Force -ErrorAction Stop }
-    foreach ($dir in @($inspection.Directories | Where-Object { -not $_.Equals([IO.Path]::GetFullPath($Path),[StringComparison]::OrdinalIgnoreCase) } | Sort-Object { $_.Length } -Descending)) {
-        Remove-Item -LiteralPath $dir -Force -ErrorAction Stop
-    }
-    Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
 }
+
+function Resolve-PortableLifecycleExitCode {
+    param([int]$ChildExitCode, [bool]$CleanupSucceeded)
+    # A cleanup failure must not hide the real nonzero native child status.
+    if ($ChildExitCode -ne 0) { return $ChildExitCode }
+    if (-not $CleanupSucceeded) { return 4 }
+    return 0
+}
+
 
 $ObsoleteCacheDirs = @("cache\aws","cache\azure","cache\cargo","cache\composer","cache\docker","cache\dotnet","cache\nuget","cache\ruby","cache\rustup")
 foreach ($rel in $ObsoleteCacheDirs) {
@@ -570,7 +630,7 @@ $Dirs = @(
 foreach ($Dir in $Dirs) {
     $dirPath = Join-Path $Root $Dir
     Assert-PortablePath "便携目录" $dirPath
-    New-Item -ItemType Directory -Force -Path $dirPath | Out-Null
+    [void][IO.Directory]::CreateDirectory($dirPath)
 }
 
 # Codex arg0 会在 $CODEX_HOME\tmp\arg0 下清理旧会话目录并创建 apply_patch helper。
@@ -838,6 +898,7 @@ try {
 
 # XDG 变量
 $env:XDG_CACHE_HOME = Join-Path $PortableCache "xdg"
+$env:COREPACK_HOME = Join-Path $env:XDG_CACHE_HOME "node\corepack"
 $env:XDG_CONFIG_HOME = $PortableAppData
 $env:XDG_DATA_HOME = $PortableLocalData
 $env:XDG_STATE_HOME = Join-Path $PortableLocalData "state"
@@ -863,7 +924,7 @@ $env:PSModuleAnalysisCachePath = Join-Path $PortableLocalData "Microsoft\Windows
 $PortablePsModules = Join-Path $PortableCache "powershell\modules"
 $env:PSModulePath = $PortablePsModules + ";" + (Join-Path $PSHOME "Modules")
 Assert-PortablePath "PowerShell modules" $PortablePsModules
-New-Item -ItemType Directory -Force -Path $PortablePsModules | Out-Null
+[void][IO.Directory]::CreateDirectory($PortablePsModules)
 
 # OpenAI/Codex 安装器相关变量：即使误触安装脚本，也尽量不跑到用户目录
 $env:CODEX_INSTALL_DIR = $Root
@@ -1046,10 +1107,14 @@ function Initialize-PortablePlugins {
     param([string]$PluginRoot, [string]$MarketplaceFile)
     Assert-PortablePath "PluginRoot" $PluginRoot
     Assert-PortablePath "PluginMarketplace" $MarketplaceFile
-    New-Item -ItemType Directory -Force -Path $PluginRoot | Out-Null
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $MarketplaceFile) | Out-Null
+    [void][IO.Directory]::CreateDirectory($PluginRoot)
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $MarketplaceFile))
     $keep = Join-Path $PluginRoot ".keep"
-    if (-not (Test-Path -LiteralPath $keep)) { New-Item -ItemType File -Force -Path $keep | Out-Null }
+    if (-not (Test-Path -LiteralPath $keep)) {
+        Assert-PortablePath "plugin marker" $keep
+        $keepStream = [IO.File]::Open($keep,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        $keepStream.Dispose()
+    }
     if (-not (Test-Path -LiteralPath $MarketplaceFile)) {
         $json = '{"version":1,"marketplaces":[{"name":"Codex Portable Local","root":".","plugins":[]}]}'
         Write-Utf8TextAtomic -Path $MarketplaceFile -Text $json
@@ -1123,7 +1188,7 @@ function Get-PortableFixedChildEnvironmentNames {
         "SystemRoot","WINDIR","SystemDrive","ComSpec","PATHEXT","OS","PROCESSOR_ARCHITECTURE","PROCESSOR_IDENTIFIER","NUMBER_OF_PROCESSORS","USERNAME","COMPUTERNAME",
         "PATH","CODEX_HOME","CODEX_SQLITE_HOME","HOME","USERPROFILE","HOMEDRIVE","HOMEPATH","APPDATA","LOCALAPPDATA","PROGRAMDATA","ALLUSERSPROFILE",
         "TEMP","TMP","TMPDIR","XDG_CACHE_HOME","XDG_CONFIG_HOME","XDG_DATA_HOME","XDG_STATE_HOME","PIP_CONFIG_FILE","PIP_CACHE_DIR","PYTHONUSERBASE",
-        "NPM_CONFIG_CACHE","NPM_CONFIG_PREFIX","NPM_CONFIG_GLOBALCONFIG","NPM_CONFIG_USERCONFIG","NODE_REPL_HISTORY","YARN_CACHE_FOLDER","PNPM_HOME","PNPM_STORE_DIR",
+        "NPM_CONFIG_CACHE","NPM_CONFIG_PREFIX","NPM_CONFIG_GLOBALCONFIG","NPM_CONFIG_USERCONFIG","COREPACK_HOME","NODE_REPL_HISTORY","YARN_CACHE_FOLDER","PNPM_HOME","PNPM_STORE_DIR",
         "GRADLE_USER_HOME","MAVEN_OPTS","POWERSHELL_TELEMETRY_OPTOUT","PSModuleAnalysisCachePath","PSModulePath",
         "PYTHONPYCACHEPREFIX","PYTHONDONTWRITEBYTECODE","PYTHONNOUSERSITE","GIT_CONFIG_NOSYSTEM","CODEX_INSTALL_DIR","CODEX_PYTHON",
         "ANDROID_HOME","ANDROID_SDK_ROOT","ANDROID_USER_HOME","ANDROID_SDK_HOME","JAVA_HOME","ADB_VENDOR_KEYS","APKTOOL_FRAMEWORK_DIR","FRIDA_CACHE_DIR","MITMPROXY_HOME","APPIUM_HOME",
@@ -1184,6 +1249,7 @@ function Reset-PortableInvariantEnvironment {
     } catch {}
 
     $env:XDG_CACHE_HOME = Join-Path $PortableCache "xdg"
+    $env:COREPACK_HOME = Join-Path $env:XDG_CACHE_HOME "node\corepack"
     $env:XDG_CONFIG_HOME = $PortableAppData
     $env:XDG_DATA_HOME = $PortableLocalData
     $env:XDG_STATE_HOME = Join-Path $PortableLocalData "state"
@@ -1333,7 +1399,7 @@ foreach ($externalAuthName in @(
 foreach ($portableName in @(
     "CODEX_HOME", "CODEX_SQLITE_HOME", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE",
     "TEMP", "TMP", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
-    "PIP_CACHE_DIR", "PYTHONUSERBASE", "NPM_CONFIG_CACHE", "NPM_CONFIG_PREFIX", "NPM_CONFIG_GLOBALCONFIG", "NPM_CONFIG_USERCONFIG", "NODE_REPL_HISTORY",
+    "PIP_CACHE_DIR", "PYTHONUSERBASE", "NPM_CONFIG_CACHE", "NPM_CONFIG_PREFIX", "NPM_CONFIG_GLOBALCONFIG", "NPM_CONFIG_USERCONFIG", "COREPACK_HOME", "NODE_REPL_HISTORY",
     "YARN_CACHE_FOLDER", "PNPM_HOME", "PNPM_STORE_DIR",
     "GRADLE_USER_HOME",
     "PYTHONPYCACHEPREFIX", "PSModuleAnalysisCachePath", "CODEX_INSTALL_DIR",
@@ -1678,14 +1744,18 @@ if ($ConfiguredAuthMode -notin @("menu", "last", "api", "account_json", "browser
 # 维护模式才继续使用 cache 下的持久位置。
 $PortableSessionState = $null
 $script:PortableLifecycleExitCode = $null
+$script:PortableLifecycleCleanupSucceeded = $true
 try {
 if (-not $PortableMaintenanceMode) {
-    $PortableSessionState = Join-Path $PortableTmp ("session-state-" + [Guid]::NewGuid().ToString("N"))
-    Assert-PortablePath "session runtime state" $PortableSessionState
-    New-Item -ItemType Directory -Path $PortableSessionState -ErrorAction Stop | Out-Null
-    Assert-PortablePath "session runtime state" $PortableSessionState
+    $sessionCandidate = Join-Path $PortableTmp ("session-state-" + [Guid]::NewGuid().ToString("N"))
+    Assert-PortablePath "session runtime state" $sessionCandidate
+    if (Test-Path -LiteralPath $sessionCandidate) { throw 'Session runtime state already exists.' }
+    [void][IO.Directory]::CreateDirectory($sessionCandidate)
+    Assert-PortablePath "session runtime state" $sessionCandidate
+    $PortableSessionState = $sessionCandidate
 
     $env:XDG_CACHE_HOME = Join-Path $PortableSessionState "xdg-cache"
+    $env:COREPACK_HOME = Join-Path $env:XDG_CACHE_HOME "node\corepack"
     $env:XDG_STATE_HOME = Join-Path $PortableSessionState "xdg-state"
     $env:PIP_CACHE_DIR = Join-Path $PortableSessionState "pip"
     $env:PYTHONPYCACHEPREFIX = Join-Path $PortableSessionState "pycache"
@@ -2721,7 +2791,7 @@ function Start-CodexSocksHttpBridge {
         $bridgeFailure = $_.Exception.Message
     }
 
-    Stop-CodexSocksHttpBridge
+    [void](Stop-CodexSocksHttpBridge)
     if ([string]::IsNullOrWhiteSpace($bridgeFailure)) { $bridgeFailure = "bridge 未在超时内进入监听状态" }
     throw "CODEX_PROXY_HTTP_BRIDGE=true，但 SOCKS HTTP bridge 启动失败：$bridgeFailure"
 }
@@ -2730,17 +2800,19 @@ function Stop-CodexSocksHttpBridge {
     # Terminate the owned job first; closing the last job handle also kills
     # the bridge if explicit termination fails. Retain the direct child
     # cleanup as a final bounded fallback, and make repeated stops harmless.
-    try { if ($null -ne $script:CodexProxyBridgeJob) { $script:CodexProxyBridgeJob.Terminate() } } catch {}
-    try { if ($null -ne $script:CodexProxyBridgeJob) { $script:CodexProxyBridgeJob.Dispose() } } catch {}
+    $succeeded = $true
+    try { if ($null -ne $script:CodexProxyBridgeJob) { $script:CodexProxyBridgeJob.Terminate() } } catch { $succeeded = $false }
+    try { if ($null -ne $script:CodexProxyBridgeJob) { $script:CodexProxyBridgeJob.Dispose() } } catch { $succeeded = $false }
     $script:CodexProxyBridgeJob = $null
     try {
         if ($null -ne $script:CodexProxyBridgeProcess -and -not $script:CodexProxyBridgeProcess.HasExited) {
             $script:CodexProxyBridgeProcess.Kill()
-            [void]$script:CodexProxyBridgeProcess.WaitForExit(3000)
+            if (-not $script:CodexProxyBridgeProcess.WaitForExit(3000)) { $succeeded = $false }
         }
-    } catch {}
-    try { if ($null -ne $script:CodexProxyBridgeProcess) { $script:CodexProxyBridgeProcess.Dispose() } } catch {}
+    } catch { $succeeded = $false }
+    try { if ($null -ne $script:CodexProxyBridgeProcess) { $script:CodexProxyBridgeProcess.Dispose() } } catch { $succeeded = $false }
     $script:CodexProxyBridgeProcess = $null
+    return $succeeded
 }
 
 function Get-RuntimeModelIdentityInstructions {
@@ -3028,7 +3100,7 @@ $WorkspaceWritableRootPaths = if ($PortableMaintenanceMode) {
 foreach ($workspaceWritablePath in $WorkspaceWritableRootPaths) {
     Assert-PortablePath "workspace writable root" $workspaceWritablePath
     if (-not (Test-Path -LiteralPath $workspaceWritablePath -PathType Container)) {
-        New-Item -ItemType Directory -Force -Path $workspaceWritablePath | Out-Null
+        [void][IO.Directory]::CreateDirectory($workspaceWritablePath)
     }
     Assert-PortablePath "workspace writable root" $workspaceWritablePath
 }
@@ -3492,6 +3564,7 @@ Append-TomlSet $Builder "NPM_CONFIG_CACHE" $env:NPM_CONFIG_CACHE
 Append-TomlSet $Builder "NPM_CONFIG_PREFIX" $env:NPM_CONFIG_PREFIX
 Append-TomlSet $Builder "NPM_CONFIG_GLOBALCONFIG" $env:NPM_CONFIG_GLOBALCONFIG
 Append-TomlSet $Builder "NPM_CONFIG_USERCONFIG" $env:NPM_CONFIG_USERCONFIG
+Append-TomlSet $Builder "COREPACK_HOME" $env:COREPACK_HOME
 Append-TomlSet $Builder "NODE_REPL_HISTORY" $env:NODE_REPL_HISTORY
 Append-TomlSet $Builder "YARN_CACHE_FOLDER" $env:YARN_CACHE_FOLDER
 Append-TomlSet $Builder "PNPM_HOME" $env:PNPM_HOME
@@ -3592,7 +3665,7 @@ function Invoke-CodexChild {
 # ------------------------------------------------------------
 # 8. 固定工作目录并启动 Codex
 # ------------------------------------------------------------
-Set-Location $PortableWork
+Set-Location -LiteralPath $PortableWork
 
 $WriteScopeDisplay = if ($SandboxMode -eq "danger-full-access") {
     "YOLO （沙箱关闭；不限制包外写入）"
@@ -3653,6 +3726,24 @@ Write-Host "Workdir       : $(Get-Location)"
 Write-Host "(以上为本次生效设置;想改默认请编辑 env.ps1 后重启)" -ForegroundColor DarkGray
 Write-Host ""
 
+function Save-PortableLifecycleAuthSnapshots {
+    param([bool]$AccountJson, [bool]$Browser, [string]$ActivePath, [string]$AccountPath, [string]$BrowserPath)
+    # Post-child credential maintenance is cleanup, never a replacement exit code.
+    # Do not print exception details: a provider or file operation may expose credentials.
+    foreach ($mode in @('account_json','browser')) {
+        if (($mode -eq 'account_json' -and -not $AccountJson) -or ($mode -eq 'browser' -and -not $Browser)) { continue }
+        try {
+            if (-not (Test-CodexLogoutBlocked $mode) -and (Test-CodexAuthFile $ActivePath -RequireChatGpt)) {
+                $destination = if ($mode -eq 'account_json') { $AccountPath } else { $BrowserPath }
+                Copy-CodexAuthAtomic -Source $ActivePath -Destination $destination
+            }
+        } catch {
+            $script:PortableLifecycleCleanupSucceeded = $false
+            Write-Host 'Credential snapshot cleanup failed.' -ForegroundColor DarkYellow
+        }
+    }
+}
+
 try {
     if ($script:CodexRootCommand -eq 'logout') {
         if ($script:PortableLogoutMode -in @('browser','account_json')) { Set-CodexLogoutBlock $script:PortableLogoutMode }
@@ -3660,6 +3751,7 @@ try {
         $UseBrowserLogin = $false
     }
     Invoke-CodexChild -LaunchArgs @($CodexLaunchArgs)
+    $script:PortableLifecycleExitCode = $script:CodexProcessExitCode
 
     # `codex logout` only clears Codex's active credential store. This portable
     # wrapper keeps per-mode credential snapshots as well, so an explicit logout
@@ -3684,29 +3776,41 @@ try {
     if ($script:CodexProcessExitCode -eq 0 -and $PortableMaintenanceMode -and $script:CodexRootCommand -in @('mcp','plugin')) {
         Save-PortableExtensionCommandResult -ConfigPath $ConfigPath -StorePath $ExtensionStorePath -Command $script:CodexRootCommand -AllowedNamespaces $PortableExtensionPolicy.AllowedNamespaces
     }
+} catch {
+    # A successful child may still fail post-run state maintenance. Preserve the
+    # child result, but classify the state-maintenance error as cleanup failure.
+    if ($null -eq $script:PortableLifecycleExitCode) { throw }
+    $script:PortableLifecycleCleanupSucceeded = $false
+    Write-Host 'Post-child state cleanup failed.' -ForegroundColor DarkYellow
 } finally {
-    # Credential snapshots are part of Codex-run cleanup.  Host resource cleanup is
-    # intentionally outside this nested block so it also covers failures before the
-    # Codex process starts (for example a bridge-success/config-failure path).
-    if ($script:CodexRootCommand -ne 'logout' -and $UseAccountJsonLogin -and -not (Test-CodexLogoutBlocked 'account_json') -and (Test-CodexAuthFile $ActiveAuthPath -RequireChatGpt)) {
-        Copy-CodexAuthAtomic -Source $ActiveAuthPath -Destination $AccountJsonAuthPath
-    }
-    if ($script:CodexRootCommand -ne 'logout' -and $UseBrowserLogin -and -not (Test-CodexLogoutBlocked 'browser') -and (Test-CodexAuthFile $ActiveAuthPath -RequireChatGpt)) {
-        Copy-CodexAuthAtomic -Source $ActiveAuthPath -Destination $BrowserAuthPath
+    if ($script:CodexRootCommand -ne 'logout') {
+        Save-PortableLifecycleAuthSnapshots -AccountJson $UseAccountJsonLogin -Browser $UseBrowserLogin -ActivePath $ActiveAuthPath -AccountPath $AccountJsonAuthPath -BrowserPath $BrowserAuthPath
     }
 }
-$script:PortableLifecycleExitCode = $script:CodexProcessExitCode
 } finally {
     # Idempotent outer lifecycle cleanup: every early exit/throw after session-state
     # creation reaches here, including failures after the SOCKS bridge has started.
     try {
         $stopBridge = Get-Command Stop-CodexSocksHttpBridge -CommandType Function -ErrorAction SilentlyContinue
         if ($null -ne $stopBridge) {
-            try { Stop-CodexSocksHttpBridge } catch { Write-Host ("代理桥清理失败：" + $_.Exception.Message) -ForegroundColor DarkYellow }
+            try {
+                if (-not (Stop-CodexSocksHttpBridge)) {
+                    $script:PortableLifecycleCleanupSucceeded = $false
+                    Write-Host "代理桥清理失败。" -ForegroundColor DarkYellow
+                }
+            } catch {
+                $script:PortableLifecycleCleanupSucceeded = $false
+                Write-Host ("代理桥清理失败：" + $_.Exception.Message) -ForegroundColor DarkYellow
+            }
         }
     } finally {
         if (-not $PortableMaintenanceMode -and -not [string]::IsNullOrWhiteSpace($PortableSessionState)) {
-            try { Remove-PortableSessionTree -Path $PortableSessionState } catch { Write-Host ("会话缓存清理失败：" + $_.Exception.Message) -ForegroundColor DarkYellow }
+            try {
+                if (-not (Remove-PortableSessionTree -Path $PortableSessionState)) { $script:PortableLifecycleCleanupSucceeded = $false }
+            } catch {
+                $script:PortableLifecycleCleanupSucceeded = $false
+                Write-Host ("会话缓存清理失败：" + $_.Exception.Message) -ForegroundColor DarkYellow
+            }
         }
 
     }
@@ -3725,5 +3829,7 @@ $script:PortableLifecycleExitCode = $script:CodexProcessExitCode
         $PortableInstanceMutex = $null
     }
 }
-if ($null -ne $script:PortableLifecycleExitCode) { exit $script:PortableLifecycleExitCode }
+if ($null -ne $script:PortableLifecycleExitCode) {
+    exit (Resolve-PortableLifecycleExitCode -ChildExitCode $script:PortableLifecycleExitCode -CleanupSucceeded $script:PortableLifecycleCleanupSucceeded)
+}
 exit 1

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const {test} = require('node:test');
-const {inside, portableEnvironment, planArguments, preflightConfigFiles} = require('../tool/node/portable-npm');
+const {inside, portableEnvironment, corepackEnvironment, planArguments, preflightConfigFiles} = require('../tool/node/portable-npm');
 
 const repository = path.resolve(__dirname, '..');
 const npmPath = path.join(repository, 'tool/node/node_modules/npm');
@@ -167,4 +167,31 @@ test('config file preflight rejects external paths before following the config c
   await preflightConfigFiles(context, selected.config);
   assert.equal(selected.config.data.get('cli').data.registry, 'https://registry.npmjs.org/');
   assert.equal(selected.config.data.get('cli').data.proxy, 'http://127.0.0.1:9999');
+});
+
+// All negative targets belong to the disposable fixture, never to a real profile.
+test('Corepack ignores ambient home/config and preserves the exact session cache', t => {
+  const f = fixture(t);
+  const hostile = path.join(f.base, 'outside-corepack');
+  const session = path.join(f.root, 'tmp', 'session-state-' + 'a'.repeat(32), 'xdg-cache');
+  const env = corepackEnvironment(f.root, {...f.env, COREPACK_HOME: hostile,
+    COREPACK_ENV_FILE: path.join(f.base, 'outside.env'), COREPACK_INTEGRITY_KEYS: '0',
+    COREPACK_ENABLE_UNSAFE_CUSTOM_URLS: '1', XDG_CACHE_HOME: session,
+    NODE_REPL_HISTORY: path.join(f.base, 'outside-history')});
+  assert.equal(env.COREPACK_HOME, path.join(session, 'node', 'corepack'));
+  assert.equal(env.COREPACK_ENV_FILE, '0');
+  assert.equal(env.COREPACK_INTEGRITY_KEYS, undefined);
+  assert.equal(env.COREPACK_ENABLE_UNSAFE_CUSTOM_URLS, '0');
+  assert.equal(env.NODE_REPL_HISTORY, path.join(f.root, 'home-runtime', '.node_repl_history'));
+  assert.equal(corepackEnvironment(f.root, {...f.env, COREPACK_HOME: f.root}).COREPACK_HOME,
+    path.join(f.root, 'cache', 'xdg', 'node', 'corepack'));
+  assert.equal(fs.existsSync(hostile), false);
+});
+
+test('Corepack refuses a linked cache target before launching upstream', t => {
+  const f = fixture(t);
+  const target = path.join(f.root, 'cache', 'xdg', 'node');
+  fs.mkdirSync(target, {recursive: true});
+  fs.symlinkSync(f.base, path.join(target, 'corepack'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => corepackEnvironment(f.root, f.env), /must not contain links/);
 });

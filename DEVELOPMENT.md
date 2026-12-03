@@ -1,5 +1,19 @@
 # 开发与维护记录
 
+## 2026-12-03：整合候选单亲更正，保留真实失败证据
+
+- [46932563353](https://github.com/rileyaaa/Portable/actions/runs/46932563353) attempt 1 固定旧整合源码 e926205abda20ef9a38bbd2610cfbafe408bd8fd；143645182385 source success、143645283955 Windows failure、143649814154 publish skipped。L318–330 两种 LFS fsck 与完整实物来源审计通过，L430 --check、L442–445 三份 env 原子性与缺 draft ID/授权 guard 通过，L471 真 ZIP SHA-256 d9ad97c8e53521a14f995b5ce9e1759b60c779b897099845cf9fccc6f9d90cb7（9142 成员/580439436 bytes）；L513–516 四工具真实执行与摘要通过。L520–845 实际 npm/SSH/课件/HTTPX/launcher/Browser MCP 等均通过，独立 browser smoke exit 0 且宿主完整采样零变化；L846 的唯一综合拒绝来自对照独有的两个 60-byte __PSScriptPolicyTest_* .ps1/.psm1 完整 add/remove 对，使目录分类为 false。实际根 mtime 4/对照 5，AppData 与 Roaming 各 1/1，wrapper_only/excess_observations 均空，phase_trace_complete=true；L851 原始解压成员复验仍通过。旧 ZIP 不是新源码签收。
+- 仅更正现有 owned-smoke 比较的控制侧目录分类：只识别控制独有、位于已验证独立 fixture 根、60-byte 精确成对的短暂 policy-probe add/remove；无最终文件差异、无无法解释的控制文件计数。原 control_only/raw reports 完整保留；实际侧仍只能是目录 metadata，任何实际探针（即使同签名）、额外同签名或窗口后的超额、非根目录 wrapper 重叠、截断或不完整仍拒绝。未改外层宿主基线、采样、窗口、原逐签名计数、cleanup/执行入口；没有新增追踪或 writer attribution。合成回放保持 L799/L842 观测次数与窗口关系，并加反向及不完整等负控。
+- 精确开发内容基线是 3d1c9b1b70944e7e5b13a15d9ba3efde60af3f95；0fb47c01abcba420214b71862be21b75c6194822 只是回执，二者之间仅 .ac-trigger 和 ci/r3-receipt.json 变化。保留 tests/check_r3_course.py、tests/check_browser_isolation.py、tests/r3_native_argv.py、tests/ocr_synthetic_glyphs.json；不恢复 ci/、门铃或 r3 专属入库/验证控制。以同一 main 基底单亲更正，不叠加旧整合祖先，不合回。README 常规维护链接指 main，开发与旧整合证据绑定固定 SHA/跑次。新真 LFS/ZIP Windows 预检尚待同源结果，未建立 Tag、Release 或草稿。
+
+## 2026-12-03：r3 单亲整合候选（未合回、未发布）
+
+- main 基底 4c4b221fa0151ec37d7ed1a8c0e0216a70f0928b，正式 .2 标签 5a884575089e5a730abe229cd2588020bb948802。保留 main 的 d6d2a465（退役 round12 导入）、ddd0941c（一次性历史清理）、8c528c25（退役清理 workflow）、4c4b221f（合并维护文档、退役脚本/过时依赖文件）四个提交及其实际结果；不引入 dev 祖先。完整开发过程见[固定 dev 记录](https://github.com/rileyaaa/Portable/blob/0fb47c01abcba420214b71862be21b75c6194822/DEVELOPMENT.md)。
+- [46921096882](https://github.com/rileyaaa/Portable/actions/runs/46921096882) attempt 1 三 job 143602449862/143602684692/143617578295 全绿；source 3d1c9b1b70944e7e5b13a15d9ba3efde60af3f95，trigger ddb213e2af4f968ed075d151fdefa5c2e18716ba，回执 0fb47c01abcba420214b71862be21b75c6194822。ZIP SHA-256 95343f635f729d221ecbce8e9e50406ddf6f74f9bef671753e9cf4a56a40603a（9142 成员/580438711 bytes），manifest 6820e7708962d39534a3eca45699dbc56be46469b5d08477532f16bece58fd2c。L338/340 LFS pointers/objects fsck、L481–483 两官方 ZIP 摘要与实际候选归档、L691 原生 cwd、L700–705 三辅助 BAT 正负例、L821/881–885 独立浏览器 31 自测、实际入口 exit 0 及同 ZIP 全绿。仅是 dev 实证，不冒充整合预检。
+- 固定 Git/LFS：tool/bin/rg.exe canonical pointer blob 391714d2a8658f6bc5edddc36c55347fce41b580，oid a140ac0ec5346e6aa59e13bdb09f001237632bafcede54c13b885e08efcecf64 / 4074496 bytes；Node pointer 9bc2b5ab4c033292c1c418d727cdd186163a7eac，oid 14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623 / 99791176 bytes。Codex 自带 rg blob 752f2a6f41267511d635499c69e3a081eee674d2 / SHA-256 14231169855ec5205cf5a1b6f1db358ff4aed4247c86b69ce8aae647c77f6680，runtime manifest blob c3677d5962ec02f0c6d755d775052d0d907c2a06 原样。旧中间普通 blob 943d57b05f8d913382ff094300d8d59bb15d8493 必须不在整合可达历史中。
+- 整合净树只剥离精确开发门铃/入库记录/专属 CI 及 r3 batch 驱动；保留真实浏览器独立验收、r3_native_argv、课件 OCR、SSH、现有测试与有效运行源。正式 packager 明传 --version，独立归档拒绝开发控制；移除退役预检，清理异常不覆盖构建原错。三份 env importer 整份解析后再应用并保留原白名单，真实 parser 负控。
+- 正式 .3 预检在 integrate/r3-clean push 上只读运行，无发布 job；正式发布仅另行明确授权后在 main 手动指定已批准单亲源码 SHA 和 publish，前一步验证 draft ID 后按 ID 写入；只读预检执行生产纯 guard 的合成缺 ID/错误授权负控及两个发布步骤 AST 解析，不执行真实写入。正式预检需独立取得同源真 LFS、ZIP/manifest、完整实际运行/成员复验、四工具执行路径及摘要回执。此提交不预签尚未取得的整合结果。不建立 Release 或 Tag，不合回，不动 FingMi。原生 ADB NOT_RUN、默认 PS7 UNRESOLVED、Node REPL NOT_RUN_INTERACTIVE_TTY、真实用户账号/设备及其他未证项边界不扩大；采样不是完整写入追踪。
+
 ## 2026-12-01：正式 r2 与源码收尾
 
 正式发行已完成，当前 main 只做源码清理和文档合并，不生成或替换客户 ZIP。两份核心文档之外，保留发布流程读取的 release notes、历史 release requests、技能/插件说明及参考资源、第三方原始文档与许可。历史试错记录和原三处说明通过固定提交查阅，不重写历史。

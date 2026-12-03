@@ -1,7 +1,54 @@
 @echo off
-setlocal DisableDelayedExpansion
+setlocal EnableExtensions DisableDelayedExpansion
 rem Inherited ERRORLEVEL must not shadow the actual child exit code.
 set "ERRORLEVEL="
+rem PATH and PSModulePath are semicolon-delimited. Reject before any writes.
+set "_CODEX_PACKAGE_ROOT=%~dp0"
+if not "%_CODEX_PACKAGE_ROOT:;=%"=="%_CODEX_PACKAGE_ROOT%" (
+  echo [Codex] Safety stop: package root contains a semicolon. Move the package to a directory without semicolons.
+  exit /b 3
+)
+rem CMD's dynamic __APPDIR__ describes this running interpreter, not ComSpec.
+rem Clear an inherited variable of the same name before resolving it.
+set "_CODEX_ENGINE_CHECK=appdir"
+set "__APPDIR__="
+set "_CODEX_CMD_DIR=%__APPDIR__%"
+if not defined _CODEX_CMD_DIR goto InvalidSystemEngine
+for %%A in ("%_CODEX_CMD_DIR%.") do set "_CODEX_CMD_DIR=%%~fA"
+set "_CODEX_ENGINE_CHECK=normalized-drive"
+if not "%_CODEX_CMD_DIR:~1,2%"==":\" goto InvalidSystemEngine
+set "_CODEX_ENGINE_CHECK=system32-suffix"
+if /i not "%_CODEX_CMD_DIR:~-9%"=="\System32" goto InvalidSystemEngine
+for %%A in ("%_CODEX_CMD_DIR%\..") do set "_CODEX_WINDOWS_ROOT=%%~fA"
+set "_CODEX_BOOTSTRAP_PS=%_CODEX_CMD_DIR%\WindowsPowerShell\v1.0\powershell.exe"
+rem IF EXIST "file\." can also match a regular file after normalization.
+rem Require actual file attributes, then retain the full ancestor reparse gate.
+set "_CODEX_ENGINE_CHECK=cmd-exists"
+if not exist "%_CODEX_CMD_DIR%\cmd.exe" goto InvalidSystemEngine
+set "_CODEX_ENGINE_CHECK=cmd-file-type"
+set "_CODEX_ENGINE_ATTR="
+for %%A in ("%_CODEX_CMD_DIR%\cmd.exe") do set "_CODEX_ENGINE_ATTR=%%~aA"
+if not defined _CODEX_ENGINE_ATTR goto InvalidSystemEngine
+if not "%_CODEX_ENGINE_ATTR:~0,1%"=="-" goto InvalidSystemEngine
+set "_CODEX_ENGINE_CHECK=winps-exists"
+if not exist "%_CODEX_BOOTSTRAP_PS%" goto InvalidSystemEngine
+set "_CODEX_ENGINE_CHECK=winps-file-type"
+set "_CODEX_ENGINE_ATTR="
+for %%A in ("%_CODEX_BOOTSTRAP_PS%") do set "_CODEX_ENGINE_ATTR=%%~aA"
+if not defined _CODEX_ENGINE_ATTR goto InvalidSystemEngine
+if not "%_CODEX_ENGINE_ATTR:~0,1%"=="-" goto InvalidSystemEngine
+set "_CODEX_ENGINE_CHECK=cmd-reparse"
+set "CODEX_REPARSE_TARGET=%_CODEX_CMD_DIR%\cmd.exe"
+call :RejectReparse
+if errorlevel 1 goto InvalidSystemEngine
+set "_CODEX_ENGINE_CHECK=winps-reparse"
+set "CODEX_REPARSE_TARGET=%_CODEX_BOOTSTRAP_PS%"
+call :RejectReparse
+if errorlevel 1 goto InvalidSystemEngine
+set "SystemRoot=%_CODEX_WINDOWS_ROOT%"
+set "WINDIR=%_CODEX_WINDOWS_ROOT%"
+set "SystemDrive=%_CODEX_WINDOWS_ROOT:~0,2%"
+set "ComSpec=%_CODEX_CMD_DIR%\cmd.exe"
 set "CODEX_PORTABLE_MAINTENANCE_LAUNCHER="
 set "CODEX_REPARSE_TARGET=%~dp0."
 call :RejectReparse
@@ -10,6 +57,7 @@ if errorlevel 1 (
   exit /b 3
 )
 cd /d "%~dp0"
+if errorlevel 1 exit /b 3
 if not exist "%~dp0run-codex.ps1" (
   echo [Codex] Safety stop: required script is missing: "%~dp0run-codex.ps1"
   exit /b 3
@@ -72,7 +120,7 @@ set "GOMODCACHE="
 set "GOROOT="
 set "GOTOOLCHAIN="
 set "GRADLE_USER_HOME=%~dp0cache\gradle"
-set "MAVEN_OPTS=-Dmaven.repo.local="%~dp0cache\maven""
+set MAVEN_OPTS=-Dmaven.repo.local="%~dp0cache\maven"
 set "UV_CACHE_DIR="
 set "UV_PYTHON_INSTALL_DIR="
 set "UV_TOOL_DIR="
@@ -84,9 +132,12 @@ set "_CODEX_BOOTSTRAP_ROOT=%~dp0."
 set "_CODEX_BOOTSTRAP_ENTRYDIR=%~dp0."
 set "_CODEX_BOOTSTRAP_CODE1=%~dp0run-codex.ps1"
 set "_CODEX_BOOTSTRAP_CODE2="
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$env:PSModulePath=$PSHOME+'\Modules'; $ErrorActionPreference='Stop'; try { function Check([string]$p,[bool]$file) { $p=[IO.Path]::GetFullPath($p); if($p -notmatch '^[A-Za-z]:\\' -or $p.Substring(2).Contains(':')){throw 'path'}; $leaf=$true; $c=$p; while($c){$i=Get-Item -LiteralPath $c -Force -ErrorAction Stop; if(($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'}; if($leaf -and $file){if($i.PSIsContainer -or $null -eq $i.PSObject.Properties['LinkType'] -or [string]$i.LinkType -eq 'HardLink' -or ([string]$i.Mode).Contains('l')){throw 'file'}}elseif(-not $i.PSIsContainer){throw 'parent'}; $leaf=$false; $c=[IO.Path]::GetDirectoryName($c.TrimEnd('\'))}; return $p }; $r=Check $env:_CODEX_BOOTSTRAP_ROOT $false; $r=$r.TrimEnd('\'); $e=Check $env:_CODEX_BOOTSTRAP_ENTRYDIR $false; $cwd=Check ([Environment]::CurrentDirectory) $false; if(-not ($cwd.Equals($r,[StringComparison]::OrdinalIgnoreCase) -or $cwd.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase))){throw 'cwd'}; foreach($raw in @($env:_CODEX_BOOTSTRAP_CODE1,$env:_CODEX_BOOTSTRAP_CODE2)){if($raw){$p=Check $raw $true; if(-not $p.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'boundary'}}}; exit 0 } catch { [Console]::Error.WriteLine('Safety stop: unsafe package/code/cwd; target NOT EXECUTED.'); exit 3 }"
-if errorlevel 1 exit /b 3
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0run-codex.ps1" %*
+rem Do not inherit caller-supplied CLR profiling configuration into the trusted engine.
+for %%V in (COR_ENABLE_PROFILING COR_ENABLE_PROFILING_32 COR_ENABLE_PROFILING_64 COR_ENABLE_PROFILING_ARM32 COR_ENABLE_PROFILING_ARM64 COR_ENABLE_PROFILING_X86 COR_ENABLE_PROFILING_X64 COR_PROFILER COR_PROFILER_32 COR_PROFILER_64 COR_PROFILER_ARM32 COR_PROFILER_ARM64 COR_PROFILER_X86 COR_PROFILER_X64 COR_PROFILER_PATH COR_PROFILER_PATH_32 COR_PROFILER_PATH_64 COR_PROFILER_PATH_ARM32 COR_PROFILER_PATH_ARM64 COR_PROFILER_PATH_X86 COR_PROFILER_PATH_X64) do set "%%V="
+for %%V in (CORECLR_ENABLE_PROFILING CORECLR_ENABLE_PROFILING_32 CORECLR_ENABLE_PROFILING_64 CORECLR_ENABLE_PROFILING_ARM32 CORECLR_ENABLE_PROFILING_ARM64 CORECLR_ENABLE_PROFILING_X86 CORECLR_ENABLE_PROFILING_X64 CORECLR_PROFILER CORECLR_PROFILER_32 CORECLR_PROFILER_64 CORECLR_PROFILER_ARM32 CORECLR_PROFILER_ARM64 CORECLR_PROFILER_X86 CORECLR_PROFILER_X64 CORECLR_PROFILER_PATH CORECLR_PROFILER_PATH_32 CORECLR_PROFILER_PATH_64 CORECLR_PROFILER_PATH_ARM32 CORECLR_PROFILER_PATH_ARM64 CORECLR_PROFILER_PATH_X86 CORECLR_PROFILER_PATH_X64) do set "%%V="
+"%_CODEX_BOOTSTRAP_PS%" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$env:PSModulePath=$PSHOME+'\Modules'; $ErrorActionPreference='Stop'; try { $sys=[IO.Path]::GetFullPath([Environment]::SystemDirectory).TrimEnd('\'); $win=[IO.Path]::GetFullPath([Environment]::GetFolderPath('Windows')).TrimEnd('\'); $engine=Join-Path $sys 'WindowsPowerShell\v1.0\powershell.exe'; if($sys -ine $env:_CODEX_CMD_DIR -or $win -ine $env:_CODEX_WINDOWS_ROOT -or $engine -ine $env:_CODEX_BOOTSTRAP_PS -or (Split-Path -Parent $engine) -ine $PSHOME -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){throw 'system engine'}; function Check([string]$p,[bool]$file) { $p=[IO.Path]::GetFullPath($p); if($p -notmatch '^[A-Za-z]:\\' -or $p.Substring(2).Contains(':')){throw 'path'}; $leaf=$true; $c=$p; while($c){$i=Get-Item -LiteralPath $c -Force -ErrorAction Stop; if(($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'}; if($leaf -and $file){if($i.PSIsContainer -or $null -eq $i.PSObject.Properties['LinkType'] -or [string]$i.LinkType -eq 'HardLink' -or ([string]$i.Mode).Contains('l')){throw 'file'}}elseif(-not $i.PSIsContainer){throw 'parent'}; $leaf=$false; $c=[IO.Path]::GetDirectoryName($c.TrimEnd('\'))}; return $p }; $r=Check $env:_CODEX_BOOTSTRAP_ROOT $false; $r=$r.TrimEnd('\'); if($r.Contains(';')){throw 'semicolon'}; $e=Check $env:_CODEX_BOOTSTRAP_ENTRYDIR $false; $cwd=Check ([Environment]::CurrentDirectory) $false; if(-not ($cwd.Equals($r,[StringComparison]::OrdinalIgnoreCase) -or $cwd.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase))){throw 'cwd'}; foreach($raw in @($env:_CODEX_BOOTSTRAP_CODE1,$env:_CODEX_BOOTSTRAP_CODE2)){if($raw){$p=Check $raw $true; if(-not $p.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'boundary'}}}; exit 0 } catch { [Console]::Error.WriteLine('Safety stop: unsafe package/code/cwd; target NOT EXECUTED.'); exit 3 }"
+if not "%ERRORLEVEL%"=="0" exit /b 3
+"%_CODEX_BOOTSTRAP_PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0run-codex.ps1" %*
 set "CODEX_EXIT_CODE=%ERRORLEVEL%"
 if not "%CODEX_EXIT_CODE%"=="0" (
   echo.
@@ -94,6 +145,10 @@ if not "%CODEX_EXIT_CODE%"=="0" (
   if "%~1"=="" pause
 )
 exit /b %CODEX_EXIT_CODE%
+:InvalidSystemEngine
+echo [Codex] Safety stop: unable to locate a trusted Windows System32 PowerShell 5.1 engine. Target NOT EXECUTED.
+echo [Codex] Engine check: %_CODEX_ENGINE_CHECK%
+exit /b 3
 :RejectReparse
 setlocal DisableDelayedExpansion
 rem Check the target and every ancestor before any package directory is created.

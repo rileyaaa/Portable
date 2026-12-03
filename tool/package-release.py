@@ -13,6 +13,7 @@ import shutil
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -47,6 +48,7 @@ DEVELOPMENT_FILES = {
     ".gitignore": "Git checkout configuration.",
     ".gitattributes": "Git checkout and LFS configuration.",
     ".ac-trigger": "Windows acceptance trigger; not customer payload.",
+    ".ac-import": "Source import trigger; not customer payload.",
     "DEVELOPMENT.md": "Development evidence; not customer documentation.",
     "DEVELOPMENT-history-through-08ce8f92.md": "Archived development evidence; not customer documentation.",
     "tool/release-httpx-inputs.py": "Fixed-wheel release resolver; run from the source checkout.",
@@ -249,9 +251,26 @@ def browser_identity(root: Path, names: list[str]) -> dict:
     return manifest
 
 
+def reject_development_archive_member(name: str) -> None:
+    # Independent archive boundary: never trust the selection/manifest to
+    # exclude first-party automation and test controls.
+    safe_name(name)
+    folded = name.casefold()
+    if (folded in {".ac-trigger", ".ac-import", "ci", ".github", "tests"}
+            or folded.startswith(("ci/", ".github/", "tests/"))):
+        raise ValueError("Development control cannot be archived: " + name)
+
+
 def verify_zip(archive: Path, files: dict) -> None:
     ordinary(archive)
+    unique_windows_names(list(files))
+    for name in files:
+        reject_development_archive_member(name)
     with zipfile.ZipFile(archive) as zipped:
+        for member in zipped.namelist():
+            if not member.startswith("Codex/"):
+                raise ValueError("Unexpected archive root.")
+            reject_development_archive_member(member[len("Codex/"):])
         if zipped.namelist() != ["Codex/" + name for name in files]:
             raise ValueError("Archive member list differs from the release input.")
         for name, expected in files.items():
@@ -342,9 +361,8 @@ def ocr_distribution_identity(root: Path, names: list[str]) -> dict | None:
 
 
 def validate_release_tag(codex_version: str, version: str | None) -> str:
-    # Only omission selects the existing default; an explicit empty tag is invalid.
     if version is None:
-        version = "v" + codex_version + "-portable.1"
+        raise ValueError("Release version must be explicitly provided (--version).")
     label = re.fullmatch(
         r"v(?P<codex>(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})"
         r"-portable\.(?P<revision>[1-9][0-9]*)", version)
@@ -354,64 +372,6 @@ def validate_release_tag(codex_version: str, version: str | None) -> str:
 
 
 HTTPX_BUILD_SPEC = "tool/httpx-build-inputs.json"
-
-
-def independent_shell_preflight(root, source_names, commit):
-    """Existing Windows gate's pre-build check; no HTTPX or external downloads."""
-    if (os.name != "nt" or os.environ.get("GITHUB_REPOSITORY") != "rileyaaa/Portable"
-            or os.environ.get("GITHUB_REF") != "refs/heads/dev/portable-stable-rebuild"
-            or os.environ.get("GITHUB_SHA") != commit):
-        return None
-    test = "tests/check_portable_shell_entries.py"
-    needed = {"env.ps1", "tool/portable-adb.py", "tool/android/platform-tools/adb.exe",
-              "tool/portable-process.ps1", "tool/automation/portable-automation.ps1",
-              "tool/automation/start-powershell7.ps1"}
-    needed |= {n for n in source_names if re.fullmatch(r"tool/python/[^/]+", n)}
-    if not (needed | {test, "tool/python/python.exe"}) <= set(source_names):
-        raise ValueError("Independent shell source fixture inputs absent.")
-    scratch = root / "tmp"
-    if not scratch.exists():
-        scratch.mkdir()
-    ordinary(scratch, True)
-    import uuid
-    owned = scratch / ("shell-entry-" + uuid.uuid4().hex)
-    owned.mkdir()
-    try:
-        target = owned / "Relocated \u4fbf\u643a Portable"
-        target.mkdir()
-        for name in sorted(needed):
-            src = package_file(root, name)
-            dest = target / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            check_root(dest.parent)
-            with src.open("rb") as a, dest.open("xb") as b:
-                shutil.copyfileobj(a,b)
-        runtime = target / "tmp" / "preflight-runtime"
-        runtime.mkdir(parents=True)
-        check_root(runtime)
-        env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "SystemDrive", "ComSpec",
-               "PATHEXT", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS")
-               if k in os.environ}
-        env["PATH"] = str(Path(env["SystemRoot"]) / "System32")
-        for k in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR",
-                  "PROGRAMDATA", "ALLUSERSPROFILE", "PUBLIC", "XDG_CONFIG_HOME",
-                  "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
-            env[k] = str(runtime)
-        env["PSModuleAnalysisCachePath"] = str(runtime / "module-cache")
-        env["POWERSHELL_TELEMETRY_OPTOUT"] = "1"
-        result = subprocess.run([str(target/"tool/python/python.exe"),"-I","-B",
-                    str(package_file(root,test)),str(target),str(owned)],
-                    cwd=target, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                    timeout=600, check=False)
-        # The source check produces only fixed diagnostic rows.
-        rows = result.stdout.decode("utf-8","replace").splitlines()
-        if result.returncode:
-            print(json.dumps({"independent_shell_source_preflight":rows,"exit":result.returncode},ensure_ascii=True))
-            raise ValueError("Independent Windows shell preflight failed.")
-        return rows
-    finally:
-        check_root(owned)
-        shutil.rmtree(owned)
 
 
 def httpx_build_helper(root, source_names, commit):
@@ -513,58 +473,7 @@ def prepare_fixed_wheel_stage(root, source_names, commit, names, httpx, stage, w
     return names, payload, overlay, removed, build_inputs
 
 
-def independent_httpx_after_shell_failure(root, source_names, names, commit):
-    # The frozen workflow stops before creating a ZIP on a shell-preflight
-    # failure. Independently exercise the actual production wheel stage here;
-    # never mask that failure or represent this staging as a customer ZIP.
-    owned = None
-    try:
-        httpx = httpx_build_helper(root, source_names, commit)
-        if httpx is None:
-            print("HTTPX_INDEPENDENT_STAGE=NOT_RUN no-fixed-inputs", flush=True)
-            return
-        scratch = root / "tmp"
-        try:
-            ordinary(scratch, directory=True)
-        except FileNotFoundError:
-            scratch.mkdir()
-        check_root(scratch)
-        owned = Path(tempfile.mkdtemp(prefix="httpx-preflight-", dir=scratch))
-        _, _, _, _, metadata = prepare_fixed_wheel_stage(
-            root, source_names, commit, names, httpx, owned / "fixed-wheel-stage")
-        if clean_checkout(root)[0] != commit:
-            raise ValueError("Source checkout changed during independent stage.")
-        # No raw exception messages or machine paths. Counts refer to the
-        # actual, exact production stage, not a mocked or historical wheel run.
-        check_root(owned)
-        shutil.rmtree(owned)
-        owned = None
-        print("HTTPX_INDEPENDENT_STAGE=PASS fixed_wheels="+str(len(metadata["specification"]["wheels"]))+
-              " changed="+str(len(metadata["changed_source_members"]))+
-              " offline=identical-derived-bytes customer_zip=NOT_RUN cleanup=PASS", flush=True)
-    except Exception as error:
-        print("HTTPX_INDEPENDENT_STAGE=FAIL kind="+type(error).__name__+" customer_zip=NOT_RUN", flush=True)
-    finally:
-        if owned is not None:
-            check_root(owned)
-            shutil.rmtree(owned)
-
-
-def independent_preflights(root, source_names, names, commit):
-    rows = None
-    try:
-        if "tests/check_portable_shell_entries.py" in source_names:
-            rows = independent_shell_preflight(root, source_names, commit)
-    except (OSError, ValueError, AssertionError, subprocess.SubprocessError):
-        # A failed independent check is still fatal; even a secondary staging
-        # or cleanup failure may not silently turn the package check green.
-        independent_httpx_after_shell_failure(root, source_names, names, commit)
-        raise
-    httpx_build_helper(root, source_names, commit)
-    return rows
-
-
-def build_release(root: Path, version: str | None = None, wheel_dir: Path | None = None) -> dict:
+def build_release(root: Path, version: str, wheel_dir: Path | None = None) -> dict:
     # Validate every tracked input, including excluded development files, before
     # filtering. Exclusion must not hide linked paths, private state or LFS stubs.
     commit, timestamp, source_names = clean_checkout(root)
@@ -660,16 +569,23 @@ def build_release(root: Path, version: str | None = None, wheel_dir: Path | None
                 "source_file_count": len(source_names), "excluded_file_count": len(excluded),
                 "uncompressed_bytes": metadata["uncompressed_bytes"], "archive_bytes": archive.stat().st_size,
                 "archive_sha256": hashes[archive.name]}
-    except BaseException:
-        # This private directory was created above; never clean shared tmp/user data.
-        shutil.rmtree(output)
+    except BaseException as primary:
+        # Preserve the build failure even if owned-directory cleanup fails.
+        # Never clean shared tmp/user data or follow a substituted link.
+        try:
+            check_root(output)
+            shutil.rmtree(output)
+        except BaseException as cleanup_error:
+            note = "Release build cleanup also failed: " + type(cleanup_error).__name__
+            primary.add_note(note)
+            print(note, file=sys.stderr, flush=True)
         raise
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="check committed inputs without creating an archive")
-    parser.add_argument("--version", help="release tag, for example v0.164.0-portable.1 (specify for official releases)")
+    parser.add_argument("--version", required=True, help="explicit release tag, for example v0.172.0-portable.3")
     parser.add_argument("--wheel-dir", type=Path, help="offline exact wheel input directory below package tmp (build only)")
     args = parser.parse_args()
     root = Path(os.path.abspath(__file__)).parent.parent
@@ -682,13 +598,11 @@ def main() -> None:
         validate_release_tag(manifest["version"], args.version)
         if args.wheel_dir is not None:
             raise ValueError("--wheel-dir is for the build, not source-only --check.")
-        rows = independent_preflights(root, source_names, names, commit)
+        httpx_build_helper(root, source_names, commit)
         result = {"source_commit": commit, "codex_version": manifest["version"],
                   "browser_version": browser["browserVersion"],
                   "file_count": len(names), "source_file_count": len(source_names),
                   "excluded_file_count": len(excluded)}
-        if rows is not None:
-            result["independent_shell_source_preflight"] = rows
         print(json.dumps(result))
     else:
         # ASCII JSON remains parseable through Windows legacy-codepage pipes;

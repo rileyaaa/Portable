@@ -349,6 +349,7 @@ function Import-CodexPortableLocalEnv {
     # 把单引号值误解析成空值。
     $doubleAssignmentPattern = '^\s*\$env:([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"([^"]*)"\s*(?:#.*)?$'
     $singleAssignmentPattern = '^\s*\$env:([A-Za-z_][A-Za-z0-9_]*)\s*=\s*''((?:''''|[^''])*)''\s*(?:#.*)?$'
+    $pending = New-Object 'System.Collections.Generic.List[object]'
     $lineNo = 0
     foreach ($line in [IO.File]::ReadAllLines($Path, (New-Object Text.UTF8Encoding($false)))) {
         $lineNo++
@@ -376,8 +377,30 @@ function Import-CodexPortableLocalEnv {
         if ($name -match '^(?i:CODEX_)' -and -not $supportedCodex.Contains($name)) {
             throw "env.local.ps1 第 $lineNo 行使用了未经便携边界审核的 Codex 变量：$name"
         }
-        if ($name -ieq 'CODEX_MODEL_INSTRUCTIONS_FILE') { $script:CodexPortableAutoModelInstructions = $false }
-        [Environment]::SetEnvironmentVariable($name, $value, [EnvironmentVariableTarget]::Process)
+        # Stage every accepted assignment in source order; invalid later lines
+        # must never leave earlier values or the model-instructions flag behind.
+        [void]$pending.Add([pscustomobject]@{ Name = $name; Value = $value })
+    }
+    $original = @{}
+    foreach ($entry in $pending) {
+        if (-not $original.ContainsKey($entry.Name)) {
+            $original[$entry.Name] = [Environment]::GetEnvironmentVariable($entry.Name, [EnvironmentVariableTarget]::Process)
+        }
+    }
+    $autoBefore = $script:CodexPortableAutoModelInstructions
+    try {
+        foreach ($entry in $pending) {
+            if ($entry.Name -ieq 'CODEX_MODEL_INSTRUCTIONS_FILE') { $script:CodexPortableAutoModelInstructions = $false }
+            [Environment]::SetEnvironmentVariable($entry.Name, $entry.Value, [EnvironmentVariableTarget]::Process)
+        }
+    } catch {
+        # Also restore the old state if the OS rejects a staged assignment.
+        foreach ($key in $original.Keys) {
+            try { [Environment]::SetEnvironmentVariable($key, $original[$key], [EnvironmentVariableTarget]::Process) }
+            catch { Write-Warning 'env.local.ps1 rollback failed for an environment variable.' }
+        }
+        $script:CodexPortableAutoModelInstructions = $autoBefore
+        throw
     }
 }
 
