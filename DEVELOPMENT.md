@@ -1,5 +1,31 @@
 # 开发与维护记录
 
+## 正式发布索引
+
+### v0.172.0-portable.4
+
+- [正式下载](https://github.com/rileyaaa/Portable/releases/tag/v0.172.0-portable.4)，源码 `3fd94eb502c708822e1970d7b277e9f6a6f1cf5f`，正式 Actions 运行编号 `47531555486`。
+
+| 附件 | ID | SHA-256 |
+| --- | ---: | --- |
+| `Codex-Portable-v0.172.0-portable.4-windows-x64.zip` | 837141979 | `00913411810df241edbe715749375e7e2d972bd0ac7a7ed75666ec9b6dc0aff7` |
+| `release-manifest.json` | 837142944 | `4f56f4457c56d145f2bb3010c0965b10a8f4e7742def9110400be8d4c001b8af` |
+| `SHA256SUMS` | 837142981 | `14afffeb55d4ac5d47d1f2d706fcd9723c342b2cc9746cbbe68ad2fe5db64919` |
+
+### v0.172.0-portable.3
+
+- [正式下载](https://github.com/rileyaaa/Portable/releases/tag/v0.172.0-portable.3)，源码 `70807cb328bdf3173c1441c9f9cc62a55fa18688`，正式 Actions 运行编号 `47034240691`。
+
+| 附件 | ID | SHA-256 |
+| --- | ---: | --- |
+| `Codex-Portable-v0.172.0-portable.3-windows-x64.zip` | 825598589 | `3fd804feecc7ad92f1d9053f04458793b8b54a536aa3e85bd3a08f6690e7d25c` |
+| `release-manifest.json` | 825599774 | `0fbbc3cd34cd7e353b95ee428435a877b3de8894d7fdc7b5ca2e8a72a7c9beed` |
+| `SHA256SUMS` | 825599814 | `ecad15f10164ace88893570650893423efdf2e78ea0cea0d3a2f56f250b78847` |
+
+`.4` 正式 Windows x64 验收已通过来源与 LFS、原生搬迁隔离、包内 TEMP、`-WhatIf` 输入不变、ZIP 9142 个成员与发布草稿按附件 ID 的回读校验；独立重打包的 ZIP 与清单一致。默认 PowerShell 7 模块隔离、原生 ADB、交互式 Node REPL 与真实账号不视为已验。
+
+以下为历史开发记录，标题与结论保留当时状态，不代表当前发布状态。旧 Actions 日志和临时工件不作为长期下载入口；历史跑次清理后，相关链接可能失效，成品请使用上方 Release。
+
 ## 2026-12-03：整合候选单亲更正，保留真实失败证据
 
 - [46932563353](https://github.com/rileyaaa/Portable/actions/runs/46932563353) attempt 1 固定旧整合源码 e926205abda20ef9a38bbd2610cfbafe408bd8fd；143645182385 source success、143645283955 Windows failure、143649814154 publish skipped。L318–330 两种 LFS fsck 与完整实物来源审计通过，L430 --check、L442–445 三份 env 原子性与缺 draft ID/授权 guard 通过，L471 真 ZIP SHA-256 d9ad97c8e53521a14f995b5ce9e1759b60c779b897099845cf9fccc6f9d90cb7（9142 成员/580439436 bytes）；L513–516 四工具真实执行与摘要通过。L520–845 实际 npm/SSH/课件/HTTPX/launcher/Browser MCP 等均通过，独立 browser smoke exit 0 且宿主完整采样零变化；L846 的唯一综合拒绝来自对照独有的两个 60-byte __PSScriptPolicyTest_* .ps1/.psm1 完整 add/remove 对，使目录分类为 false。实际根 mtime 4/对照 5，AppData 与 Roaming 各 1/1，wrapper_only/excess_observations 均空，phase_trace_complete=true；L851 原始解压成员复验仍通过。旧 ZIP 不是新源码签收。

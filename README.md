@@ -6,13 +6,16 @@
 
 **`D:\Codex` 只是常用位置，不是固定路径。** 解压到其他本地目录后，启动器从自身位置确定包根，重新设置工具、配置、用户状态、缓存和临时目录。正式发行的实际验证范围与来源见对应 Release；附件须上传回读校验。真实账号、在线 Agent/Host 和跨电脑迁移仍需本机验收。
 
+## 正式发行与下载
+
+- **最新版 [v0.172.0-portable.4](https://github.com/rileyaaa/Portable/releases/tag/v0.172.0-portable.4)**：Windows x64，修复缓存清理范围、凭证刷新与保留、扫描报表原子写入，以及 UTF-8 配置校验。ZIP SHA-256：`00913411810df241edbe715749375e7e2d972bd0ac7a7ed75666ec9b6dc0aff7`。
+- **前版 [v0.172.0-portable.3](https://github.com/rileyaaa/Portable/releases/tag/v0.172.0-portable.3)**：Windows x64，随包提供 Node.js 26.14.0、npm 11.21.3、独立 rg 16.0.0；Codex 自带 rg 15.2.0。ZIP SHA-256：`3fd804feecc7ad92f1d9053f04458793b8b54a536aa3e85bd3a08f6690e7d25c`。
+
+两个版本均已正式发布。请从对应 Release 下载发行 ZIP 与同版 `SHA256SUMS`，不要把 GitHub 的 Source code ZIP 当作安装包。默认 PowerShell 7 模块隔离尚未完全确认，原生 ADB、交互式 Node REPL 和真实账号未实测。固定来源与三附件摘要见 [维护记录](DEVELOPMENT.md#正式发布索引)。
+
 ## 开始使用
 
 发行命名为 `Codex Portable <CodexVersion> - Portable r<N>`；同一客户端版本的打包更新递增便携修订。优先下载 [Releases](https://github.com/rileyaaa/Portable/releases) 中命名为 `Codex-Portable-版本-windows-x64.zip` 的发行附件，并用同次发布的 `SHA256SUMS` 核对摘要。客户发行包不包含第一方测试/夹具、CI、Git 配置、开发记录和打包器、用户运行数据；完整固定运行依赖和许可随包保留。GitHub 自动生成的 Source code ZIP 不等同于便携发行包。
-
-**2026-12-01 正式发行：** [v0.172.0-portable.2](https://github.com/rileyaaa/Portable/releases/tag/v0.172.0-portable.2) 已正式发布；[Windows 46611853150](https://github.com/rileyaaa/Portable/actions/runs/46611853150) 三个 job 全部通过。固定源码 `5a884575089e5a730abe229cd2588020bb948802`，ZIP SHA-256 `0cd82e7fbd8cd0f4673d42b0c4423491e9fed5f1ee96da69537b8d2078b57159`。本次发布已实际解压、搬迁、验证 BAT/本地模拟 Responses、HTTPX CLI、浏览器与 MCP，并上传后下载回读校验。此前开发候选的 SSH/SFTP、课件 OCR、受控 PS7、PDF 与 PyInstaller 等证据仍按各自测试包和范围记录，不能替代本次未执行的原生/真实账号场景。main 后续清场不是新发行；[开发与验收记录](https://github.com/rileyaaa/Portable/blob/main/DEVELOPMENT.md) 说明固定来源和未验项目。
-
-**r3 整合候选（未合回、未发布）：** [开发阶段 Windows 46921096882](https://github.com/rileyaaa/Portable/actions/runs/46921096882) 的固定源码 `3d1c9b1b70944e7e5b13a15d9ba3efde60af3f95` 三 job 全绿；同一开发 ZIP（9142 成员）SHA-256 `95343f635f729d221ecbce8e9e50406ddf6f74f9bef671753e9cf4a56a40603a`。独立 rg 16.0.0、Node 26.14.0 / npm 11.21.3 已实库导入，保留 Codex 自带 rg 15.2.0。实际辅助 BAT、中文/空格/方括号搬迁、原生 cwd、独立浏览器隔离及超额观测负控通过。整合版以 main 的四个后续提交为基底，另做独立只读发布预检；上述 SHA 不代表整合 ZIP，正式 .2 不因此改变。默认 stock PS7 模块路径、原生 ADB、Node 交互 REPL、真实设备/账号与全部变量消费者仍有未验范围。见[固定开发证据](https://github.com/rileyaaa/Portable/blob/0fb47c01abcba420214b71862be21b75c6194822/DEVELOPMENT.md)。固定旧整合预检 [46932563353](https://github.com/rileyaaa/Portable/actions/runs/46932563353)（source `e926205abda20ef9a38bbd2610cfbafe408bd8fd`，ZIP SHA-256 `d9ad97c8e53521a14f995b5ce9e1759b60c779b897099845cf9fccc6f9d90cb7`）的真 LFS、ZIP 构建与成员审计已过，但 owned-smoke 对照分类失败；新整合仍须独立预检。
 
 新版官方 EXE、搜索程序和配套浏览器使用 Git LFS 管理。通过 Git 克隆后先执行 `git lfs pull`；使用源码 ZIP 时确认其中包含实际 EXE，而不是文本形式的 LFS 指针。缺少实际工件时按[工具文档](#工具更新与包内命令)取得并校验完整运行包。
 
