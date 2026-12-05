@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only exact-tree, ZIP and native preflight for the approved 0.172.0 r3 source."""
+"""Read-only exact-tree, ZIP and native preflight for the approved 0.172.0 r4 source."""
 import argparse
 import hashlib
 import importlib.util
@@ -17,15 +17,18 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-TAG = "v0.172.0-portable.3"
+# One release identity for the reviewed integration and formal main run.
+TAG = "v0.172.0-portable.4"
 ARCHIVE = "Codex-Portable-" + TAG + "-windows-x64.zip"
-BASE = "4c4b221fa0151ec37d7ed1a8c0e0216a70f0928b"
+R3_BASE = "4c4b221fa0151ec37d7ed1a8c0e0216a70f0928b"
+R4_BASE = "70807cb328bdf3173c1441c9f9cc62a55fa18688"
+BASE = R4_BASE
 R2 = "5a884575089e5a730abe229cd2588020bb948802"
 MAIN_RETIREMENTS = (
     "d6d2a465c61a851127a3645de6939ebd18acf2d2",
     "ddd0941cd71c586caf19300ae3a551bb66ac760a",
     "8c528c259bdd4dc9a666378d15fd49930fe7d1df",
-    BASE,
+    R3_BASE,
 )
 FORBIDDEN_BLOB = "943d57b05f8d913382ff094300d8d59bb15d8493"
 FIXED_OBJECTS = {
@@ -57,6 +60,7 @@ HARNESS = (
     "test_portable_npm.js", "test_course_policy.js", "test_course_ocr.js",
     "check_r3_course.py", "ocr_synthetic_glyphs.json", "check_ssh_protocol.py",
     "check_codex_tool_discovery.py", "r3_native_argv.py", "check_browser_isolation.py",
+    "test_r4_safety.ps1", "winps_temp_observation.py", "winps_temp_observer.cs",
 )
 POINTER = re.compile(rb"version https://git-lfs.github.com/spec/v1\n"
                      rb"oid sha256:([0-9a-f]{64})\nsize (0|[1-9][0-9]*)\n")
@@ -105,6 +109,15 @@ def release_module():
     return module
 
 
+def approved_release_scope(expected):
+    return (os.environ.get("GITHUB_ACTIONS") == "true" and
+            os.environ.get("GITHUB_REPOSITORY") == "rileyaaa/Portable" and
+            (os.environ.get("GITHUB_REF"), os.environ.get("GITHUB_EVENT_NAME")) in (
+                ("refs/heads/dev/portable-0.172.0-r4-final3", "push"),
+                ("refs/heads/main", "workflow_dispatch")) and
+            os.environ.get("GITHUB_SHA") == expected)
+
+
 def squash_tree(release, expected):
     def git(*args):
         return release.git(ROOT, *args)
@@ -112,8 +125,12 @@ def squash_tree(release, expected):
     require(git("rev-parse", "HEAD").decode().strip() == expected, "Squash source SHA mismatch")
     require(git("rev-list", "--parents", "-n", "1", expected).decode().split() == [expected, BASE],
             "Expected a single squash parent equal to the reviewed main base")
-    require(git("rev-list", "--first-parent", "--reverse", R2 + ".." + BASE).decode().split()
+    require(git("rev-list", "--first-parent", "--reverse", R2 + ".." + R3_BASE).decode().split()
             == list(MAIN_RETIREMENTS), "Post-r2 main history differs")
+    require(git("rev-list", "--parents", "-n", "1", R4_BASE).decode().split() == [R4_BASE, R3_BASE],
+            "Published r3 ancestry mismatch")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        require(approved_release_scope(expected), "Exact r4 integration or main dispatch source required")
     names = {name.decode("utf-8") for name in git("ls-tree", "-r", "--name-only", "-z", expected).split(b"\0") if name}
     require(not REMOVED_CONTROLS.intersection(names) and not any(n.startswith("ci/") for n in names),
             "Retired dev-only controls entered integration")
@@ -251,13 +268,8 @@ def checked_release_directory(release, directory):
 
 
 def check_native_scope(release, expected, directory, root):
-    require(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true" and
-            os.environ.get("GITHUB_REPOSITORY") == "rileyaaa/Portable" and
-            ((os.environ.get("GITHUB_REF") == "refs/heads/integrate/r3-clean" and
-              os.environ.get("GITHUB_EVENT_NAME") == "push") or
-             (os.environ.get("GITHUB_REF") == "refs/heads/main" and
-              os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch")) and
-            os.environ.get("GITHUB_SHA") == expected, "Only the authorized Windows release-preflight scope")
+    require(os.name == "nt" and approved_release_scope(expected),
+            "Only the authorized Windows release-preflight scope")
     checked_release_directory(release, directory)
     require(root.is_absolute() and root.name == "\u4fbf\u643a \u5305" and
             root.parent.parent == Path(os.environ["RUNNER_TEMP"]).absolute() and
@@ -411,6 +423,10 @@ def native_suite(release, expected, directory, root, zip_sha, manifest_sha):
     browser = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(browser)
     browser.self_test()
+    # This is the exact relocated customer ZIP plus independently copied
+    # test-only harness. The successful diagnostic run is not a release
+    # receipt: the live browser cleaner contract must execute here.
+    temp_contract = browser.load_temp_contract()
     py, node = root / "tool/python/python.exe", root / "tool/node/node.exe"
     ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     # Same existing bounded host observer and controls; no new process or
@@ -431,14 +447,43 @@ def native_suite(release, expected, directory, root, zip_sha, manifest_sha):
                ("check_browser_mcp_stdio.py", "check_codex_browser_mcp.py")]
     groups += [("native-env-" + mode, [py, "-I", "-B", tests / "check_codex_tool_discovery.py", mode])
                for mode in ("normal", "unknown")]
+    groups += [("r4-safety", [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                              tests / "test_r4_safety.ps1"])]
     failures = browser.run_groups(groups)
+    temp_receipts = []
+    launch = None
     try:
-        standalone = subprocess.run([str(py), "-I", "-B", str(tests / "check_browser_isolation.py"),
-                                     "--owned-extraction"], cwd=root, check=False)
-        if standalone.returncode:
-            failures.append("browser-isolation-standalone")
-    except (OSError, subprocess.SubprocessError):
+        # Capture real host roots from this ORIGINAL environment before
+        # starting the isolated Python observer; retain the exact WinPS
+        # trust and shell path observations from the existing Actions shell.
+        launch_env, launch = temp_contract.prepare_release_launch(browser, expected, zip_sha)
+        with subprocess.Popen([str(py), "-I", "-B", str(tests / "check_browser_isolation.py"),
+                               "--owned-extraction"], cwd=root, env=launch_env,
+                              stdout=subprocess.PIPE, shell=False) as standalone:
+            for line in standalone.stdout:
+                sys.stdout.buffer.write(line)
+                sys.stdout.buffer.flush()
+                if line.startswith(b"R4_RELEASE_TEMP_GATE="):
+                    temp_receipts.append(json.loads(line[len(b"R4_RELEASE_TEMP_GATE="):]))
+            if standalone.wait():
+                failures.append("browser-isolation-standalone")
+        wanted = ("passed", "setup_pass", "comparison_pass", "same_engine",
+                  "same_environment", "same_inputs", "same_plan")
+        if (len(temp_receipts) != 1
+                or any(temp_receipts[0].get(key) is not True for key in wanted)
+                or temp_receipts[0].get("source") != expected
+                or temp_receipts[0].get("zip_sha256") != zip_sha
+                or temp_receipts[0].get("host_change_exemption") is not False):
+            failures.append("release-cleaner-temp-receipt")
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError, KeyError) as error:
+        print("RELEASE_CLEANER_TEMP_UNRESOLVED=" + type(error).__name__, flush=True)
         failures.append("browser-isolation-standalone")
+    finally:
+        if launch is not None:
+            try:
+                browser.cleanup_smoke_host(*launch)
+            except (OSError, ValueError):
+                failures.append("release-observer-launch-cleanup")
     print("RELEASE_NATIVE_FAILURES=" + json.dumps(failures), flush=True)
     # Keep post-run artifact and member checks even on test failures.
     extracted(release, root, metadata["files"], exact=False)
@@ -458,6 +503,7 @@ def native_suite(release, expected, directory, root, zip_sha, manifest_sha):
                "file_count": metadata["file_count"], "archive_bytes": (directory / ARCHIVE).stat().st_size,
                "native_tools": rows, "native_failures": [],
                "standalone_browser": "PASS", "extracted_original_members": "PASS",
+               "release_cleaner_temp": temp_receipts[0],
                "source_and_artifact_identity": "PASS",
                "boundaries": {"default_ps7": "UNRESOLVED", "native_adb": "NOT_RUN",
                               "interactive_node_repl": "NOT_RUN", "writer_attribution": "NOT_ESTABLISHED"}}

@@ -1,17 +1,17 @@
-name: Verified one-time Codex Portable 0.172.0 r3 release
+name: Verified one-time Codex Portable 0.172.0 r4 release
 
 on:
   push:
-    branches: ['integrate/r3-clean']
+    branches: ['dev/portable-0.172.0-r4-final3']
   workflow_dispatch:
     inputs:
       release_tag:
         description: Fixed approved Windows x64 release
         required: true
         type: choice
-        default: v0.172.0-portable.3
+        default: v0.172.0-portable.4
         options:
-          - v0.172.0-portable.3
+          - v0.172.0-portable.4
       approved_source:
         description: Exact independently reviewed single-parent integration SHA
         required: true
@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: codex-portable-v0.172.0-portable.3-release
+  group: codex-portable-v0.172.0-portable.4-release
   cancel-in-progress: false
 
 jobs:
@@ -56,17 +56,18 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = 'rileyaaa/Portable'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git ls-remote origin refs/tags/v0.172.0-portable.3 | cut -f1)" = '70807cb328bdf3173c1441c9f9cc62a55fa18688'
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            test "$GITHUB_REF" = 'refs/heads/integrate/r3-clean'
-            test "$(git ls-remote origin refs/heads/main | cut -f1)" = '4c4b221fa0151ec37d7ed1a8c0e0216a70f0928b'
-            test "$(git ls-remote origin refs/heads/integrate/r3-clean | cut -f1)" = "$GITHUB_SHA"
-            echo "RELEASE_MODE=NO_PUBLISH_INTEGRATION"
+            test "$GITHUB_REF" = 'refs/heads/dev/portable-0.172.0-r4-final3'
+            test "$(git ls-remote origin refs/heads/main | cut -f1)" = '70807cb328bdf3173c1441c9f9cc62a55fa18688'
+            test "$(git ls-remote origin refs/heads/dev/portable-0.172.0-r4-final3 | cut -f1)" = "$GITHUB_SHA"
+            echo "RELEASE_MODE=NO_PUBLISH_R4_INTEGRATION"
           elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             test "$GITHUB_REF" = 'refs/heads/main'
-            test "$INPUT_TAG" = 'v0.172.0-portable.3'
+            test "$INPUT_TAG" = 'v0.172.0-portable.4'
             test "$APPROVED_SOURCE" = "$GITHUB_SHA"
             test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-            test "$(git ls-remote origin refs/heads/integrate/r3-clean | cut -f1)" = "$GITHUB_SHA"
+            test "$(git ls-remote origin refs/heads/dev/portable-0.172.0-r4-final3 | cut -f1)" = "$GITHUB_SHA"
           else
             exit 3
           fi
@@ -105,7 +106,7 @@ jobs:
         shell: powershell
     env:
       VERIFIED_SOURCE: ${{ needs.source-gate.outputs.source_sha }}
-      RELEASE_TAG: v0.172.0-portable.3
+      RELEASE_TAG: v0.172.0-portable.4
     steps:
       - name: Preserve exact upstream bytes before Git for Windows checkout
         run: |
@@ -149,17 +150,33 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           foreach ($pattern in @('test_runtime_package.py','test_release_package.py','test_portable_ssh.py','test_python_runtime_dependencies.py','test_mode_copies.py')) {
-            & .\tool\python\python.exe -B -m unittest discover -s tests -p $pattern -v
+            & .\tool\python\python.exe -B .\tests\run_discovered.py $pattern
             if ($LASTEXITCODE -ne 0) { throw "Regression failed: $pattern" }
           }
           & .\tool\python\python.exe -B .\tool\package-release.py --check --version $env:RELEASE_TAG
           if ($LASTEXITCODE -ne 0) { throw 'Source/runtime/browser/wheel pin check failed' }
+          # Compile the actual new Python sources without writing bytecode;
+          # parse the real PowerShell harness before expensive packaging.
+          & .\tool\python\python.exe -I -B -c "from pathlib import Path; [compile(Path(p).read_bytes(),p,'exec') for p in ('tests/check_browser_isolation.py','tests/winps_temp_observation.py','.github/scripts/release-172.py')]"
+          if ($LASTEXITCODE -ne 0) { throw 'Release TEMP Python source is invalid' }
+          # Run the actual pure timing and isolation regressions before
+          # building; the unchanged native suite repeats them on the
+          # exact extracted ZIP. No independent diagnostic workflow.
+          & .\tool\python\python.exe -I -B .\tests\check_browser_isolation.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Browser isolation timing regression failed' }
+          $tokens = $null; $parseErrors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'tests/test_browser_smoke.ps1'),[ref]$tokens,[ref]$parseErrors)
+          if (@($parseErrors).Count -ne 0) { throw 'Release browser harness PowerShell parse failed' }
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\test_runtime_preflight.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Runtime preflight regression failed' }
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\test_local_env_atomic.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Atomic env.local regression failed' }
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\test_release_publish_guard.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Local publication guard regression failed' }
+          foreach ($test in @('test_r4_safety.ps1','test_login_input_errors.ps1','test_login_refresh_quota.ps1','test_login_scan_state.ps1','test_login_cache_replay.ps1','test_cleanup_partial_failure.ps1','test_login_json_containers.ps1','test_login_result_consistency.ps1')) {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PWD ('tests/' + $test))
+            if ($LASTEXITCODE -ne 0) { throw "r4 targeted regression failed: $test" }
+          }
           # Fail before expensive packing if the native synthetic stdin control
           # or the exact shipped BAT's real selection fails. The same test is
           # still required again from the independently verified relocated ZIP.
@@ -208,11 +225,62 @@ jobs:
             Write-Output "CANDIDATE_AUTHENTICODE $path $($signature.Status)"
             if ($signature.Status -notin @('Valid','NotSigned')) { throw "Unexpected candidate signature status: $path" }
           }
+          # Use the existing x64 WinPS shell, not PATH or a new probe process.
+          # Match the formal browser fixture's OS-derived Windows root.
+          if ($PSVersionTable.PSEdition -cne 'Desktop' -or
+              $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1 -or
+              -not [Environment]::Is64BitOperatingSystem -or -not [Environment]::Is64BitProcess) {
+              throw 'Requires trusted Windows PowerShell 5.1 x64'
+          }
+          $windows = [IO.Path]::GetFullPath([Environment]::GetFolderPath('Windows'))
+          $engine = Join-Path $windows 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          if ($windows -ine [IO.Path]::GetFullPath($env:SystemRoot) -or
+              $engine -ine (Join-Path $PSHOME 'powershell.exe')) {
+              throw 'Runner WinPS differs from the fixed Windows system executable'
+          }
+          $item = Get-Item -LiteralPath $engine -Force -ErrorAction Stop
+          if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+              throw 'System WinPS is not an ordinary executable'
+          }
+          for ($ancestor = $item.Directory; $null -ne $ancestor; $ancestor = $ancestor.Parent) {
+              if (($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                  throw 'System WinPS has a reparse ancestor'
+              }
+          }
+          $before = (Get-FileHash -LiteralPath $engine -Algorithm SHA256).Hash.ToLowerInvariant()
+          $signature = Get-AuthenticodeSignature -FilePath $engine
+          if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate -or
+              $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=Microsoft Corporation(?:,|$)') {
+              throw ('System WinPS signature or publisher is untrusted: ' + $signature.Status)
+          }
+          $after = (Get-FileHash -LiteralPath $engine -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($before -cne $after -or $after -cnotmatch '^[0-9a-f]{64}$') {
+              throw 'System WinPS changed during independent signature/hash verification'
+          }
+          $env:R4_RELEASE_WINDOWS_ROOT = $windows
+          $env:R4_RELEASE_WINPS_PATH = $engine
+          $env:R4_RELEASE_WINPS_VERSION = $PSVersionTable.PSVersion.ToString()
+          $env:R4_RELEASE_WINPS_SIGNATURE = 'ValidMicrosoft'
+          $env:R4_RELEASE_WINPS_SHA256 = $after
+          Write-Output "R4_RELEASE_WINPS_RUNNER_TRUST=PASS version=$env:R4_RELEASE_WINPS_VERSION sha256=$after signature=ValidMicrosoft"
+          $env:R4_RELEASE_SHELL_TEMP = [IO.Path]::GetTempPath()
+          $env:R4_RELEASE_SHELL_PROFILE = [Environment]::GetFolderPath('UserProfile')
+          if (-not [IO.Path]::IsPathRooted($env:R4_RELEASE_SHELL_TEMP) -or -not [IO.Path]::IsPathRooted($env:R4_RELEASE_SHELL_PROFILE)) {
+              throw 'Original native host paths unavailable'
+          }
           & (Join-Path $package 'tool/python/python.exe') -I -B $validator native-suite @arguments
           if ($LASTEXITCODE -ne 0) { throw 'Complete native release preflight failed' }
           $receiptPath = Join-Path $env:BUILD_DIRECTORY 'preflight-receipt.json'
           $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
           if ($receipt.source_commit -cne $env:VERIFIED_SOURCE -or $receipt.zip_sha256 -cne $env:VERIFIED_ZIP_SHA -or $receipt.manifest_sha256 -cne $env:VERIFIED_MANIFEST_SHA -or @($receipt.native_tools).Count -ne 4 -or @($receipt.native_failures).Count -ne 0) { throw 'Preflight receipt differs from exact artifact' }
+          $tempReceipt = $receipt.release_cleaner_temp
+          if ($null -eq $tempReceipt -or $tempReceipt.passed -ne $true -or $tempReceipt.setup_pass -ne $true -or
+              $tempReceipt.comparison_pass -ne $true -or $tempReceipt.same_engine -ne $true -or
+              $tempReceipt.same_environment -ne $true -or $tempReceipt.same_inputs -ne $true -or
+              $tempReceipt.same_plan -ne $true -or $tempReceipt.host_change_exemption -ne $false -or
+              $tempReceipt.source -cne $env:VERIFIED_SOURCE -or $tempReceipt.zip_sha256 -cne $env:VERIFIED_ZIP_SHA) {
+              throw 'Exact customer ZIP cleaner TEMP receipt is missing or failed'
+          }
           $rows = ConvertTo-Json -InputObject @($receipt.native_tools) -Depth 8 -Compress
           "native_tools=$rows" | Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "receipt=$receiptPath" | Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
@@ -220,7 +288,7 @@ jobs:
       - name: Store the verified ZIP, manifest, checksums and read-only preflight receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: portable-3-windows-x64-preflight
+          name: portable-4-windows-x64-preflight
           path: |
             ${{ steps.package.outputs.archive }}
             ${{ steps.package.outputs.manifest }}
@@ -232,7 +300,7 @@ jobs:
   publish:
     name: Reproduce verified ZIP, upload draft, read back and publish
     needs: [source-gate, verify-windows]
-    if: ${{ github.repository == 'rileyaaa/Portable' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true && inputs.release_tag == 'v0.172.0-portable.3' && inputs.approved_source == github.sha && needs.source-gate.result == 'success' && needs.verify-windows.result == 'success' }}
+    if: ${{ github.repository == 'rileyaaa/Portable' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true && inputs.release_tag == 'v0.172.0-portable.4' && inputs.approved_source == github.sha && needs.source-gate.result == 'success' && needs.verify-windows.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 75
     permissions:
@@ -241,7 +309,7 @@ jobs:
       run:
         shell: powershell
     env:
-      RELEASE_TAG: v0.172.0-portable.3
+      RELEASE_TAG: v0.172.0-portable.4
       VERIFIED_SHA: ${{ needs.verify-windows.outputs.source_sha }}
       VERIFIED_ZIP_SHA: ${{ needs.verify-windows.outputs.zip_sha256 }}
       VERIFIED_MANIFEST_SHA: ${{ needs.verify-windows.outputs.manifest_sha256 }}
@@ -298,13 +366,15 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_REPOSITORY -cne 'rileyaaa/Portable' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
               $env:GITHUB_REF -cne 'refs/heads/main' -or $env:PUBLISH_AUTHORIZED -cne 'true' -or
-              $env:RELEASE_TAG -cne 'v0.172.0-portable.3' -or $env:APPROVED_SOURCE -cne $env:VERIFIED_SHA -or
+              $env:RELEASE_TAG -cne 'v0.172.0-portable.4' -or $env:APPROVED_SOURCE -cne $env:VERIFIED_SHA -or
               $env:VERIFIED_SHA -cne $env:GITHUB_SHA -or $env:VERIFIED_SHA -cnotmatch '^[0-9a-f]{40}$') {
             throw 'Explicit main publication authorization and verified source required'
           }
           $tag = $env:RELEASE_TAG
           $remoteHead = (& git ls-remote origin refs/heads/main) -join [Environment]::NewLine
           if ($LASTEXITCODE -ne 0 -or -not $remoteHead.StartsWith($env:VERIFIED_SHA + [char]9)) { throw 'Remote main moved after Windows validation' }
+          $integrationHead = (& git ls-remote origin refs/heads/dev/portable-0.172.0-r4-final3) -join [Environment]::NewLine
+          if ($LASTEXITCODE -ne 0 -or $integrationHead -cne ($env:VERIFIED_SHA + [char]9 + 'refs/heads/dev/portable-0.172.0-r4-final3')) { throw 'Approved integration changed after Windows validation; no draft' }
           $present = (& git ls-remote --tags origin "refs/tags/$tag") -join [Environment]::NewLine
           if ($LASTEXITCODE -ne 0 -or $present) { throw 'Tag exists or cannot be safely checked; no overwrite' }
           $releaseUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/$tag"
@@ -335,7 +405,7 @@ jobs:
           }
           Write-Output "TAG_AND_RELEASE_ABSENT=PASS $tag"
           $notes = Join-Path (Split-Path -Parent $env:FILE_ARCHIVE) 'release-notes.md'
-          $body = [IO.File]::ReadAllText((Join-Path $PWD '.github/release-notes/v0.172.0-portable.3.md'))
+          $body = [IO.File]::ReadAllText((Join-Path $PWD '.github/release-notes/v0.172.0-portable.4.md'))
           $body += [Environment]::NewLine + [Environment]::NewLine + "Source commit: $env:VERIFIED_SHA" + [Environment]::NewLine + "Verified ZIP SHA-256: $env:VERIFIED_ZIP_SHA" + [Environment]::NewLine + "Windows run: https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" + [Environment]::NewLine
           $manifest = Get-Content -LiteralPath $env:FILE_MANIFEST -Raw | ConvertFrom-Json
           $parsedRows = $env:VERIFIED_NATIVE_TOOLS | ConvertFrom-Json
@@ -365,7 +435,7 @@ jobs:
           }
           $body += ('npm interpreter: {0} | {1}; guarded CLI: {2} | {3}' -f $rows[1].executable,$rows[1].executable_sha256,$rows[1].cli_path,$rows[1].cli_sha256) + [Environment]::NewLine
           [IO.File]::WriteAllText($notes, $body, (New-Object Text.UTF8Encoding($false)))
-          $title = 'Codex Portable 0.172.0 - Portable r3'
+          $title = 'Codex Portable 0.172.0 - Portable r4'
           $assetFiles = @($env:FILE_ARCHIVE,$env:FILE_MANIFEST,$env:FILE_CHECKSUMS)
           $created = New-VerifiedDraft
           $draftId = [long]$created.Id
@@ -411,12 +481,12 @@ jobs:
           if ($draftId -le 0) { throw 'Invalid previously verified draft ID' }
           if ($env:GITHUB_REPOSITORY -cne 'rileyaaa/Portable' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
               $env:GITHUB_REF -cne 'refs/heads/main' -or $env:PUBLISH_AUTHORIZED -cne 'true' -or
-              $env:RELEASE_TAG -cne 'v0.172.0-portable.3' -or $env:APPROVED_SOURCE -cne $env:VERIFIED_SHA -or
+              $env:RELEASE_TAG -cne 'v0.172.0-portable.4' -or $env:APPROVED_SOURCE -cne $env:VERIFIED_SHA -or
               $env:VERIFIED_SHA -cne $env:GITHUB_SHA -or $env:VERIFIED_SHA -cnotmatch '^[0-9a-f]{40}$') {
             throw 'Explicit main publication authorization and verified source required'
           }
           $tag = $env:RELEASE_TAG
-          $title = 'Codex Portable 0.172.0 - Portable r3'
+          $title = 'Codex Portable 0.172.0 - Portable r4'
           $assetFiles = @($env:FILE_ARCHIVE,$env:FILE_MANIFEST,$env:FILE_CHECKSUMS)
           if ((Get-FileHash -LiteralPath $env:VERIFIED_NOTES -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:VERIFIED_NOTES_SHA -or
               (Get-FileHash -LiteralPath $env:FILE_ARCHIVE -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:VERIFIED_ZIP_SHA -or
@@ -440,8 +510,8 @@ jobs:
           }
           $currentHead = (& git ls-remote origin refs/heads/main) -join [Environment]::NewLine
           if ($LASTEXITCODE -ne 0 -or $currentHead -cne ($env:VERIFIED_SHA + [char]9 + 'refs/heads/main')) { throw 'Main changed; leave draft' }
-          $integrationHead = (& git ls-remote origin refs/heads/integrate/r3-clean) -join [Environment]::NewLine
-          if ($LASTEXITCODE -ne 0 -or $integrationHead -cne ($env:VERIFIED_SHA + [char]9 + 'refs/heads/integrate/r3-clean')) { throw 'Approved integration changed; leave draft' }
+          $integrationHead = (& git ls-remote origin refs/heads/dev/portable-0.172.0-r4-final3) -join [Environment]::NewLine
+          if ($LASTEXITCODE -ne 0 -or $integrationHead -cne ($env:VERIFIED_SHA + [char]9 + 'refs/heads/dev/portable-0.172.0-r4-final3')) { throw 'Approved integration changed; leave draft' }
           $expectedTagRef = $env:VERIFIED_SHA + [char]9 + "refs/tags/$tag"
           $tagBeforePublish = (& git ls-remote --tags origin "refs/tags/$tag") -join [Environment]::NewLine
           if ($LASTEXITCODE -ne 0 -or ($tagBeforePublish -and $tagBeforePublish -cne $expectedTagRef)) { throw 'Tag changed before publication; leave draft' }

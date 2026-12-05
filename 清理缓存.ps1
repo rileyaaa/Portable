@@ -16,6 +16,8 @@ param(
     [switch]$InteractiveMode
 )
 $ErrorActionPreference = 'Stop'
+# Cleanup needs no persistent module-analysis cache; the BAT sets NUL before WinPS starts.
+$env:PSModuleAnalysisCachePath = 'NUL'
 $Root = $PSScriptRoot
 # Reject a linked package ancestor before checking markers or opening either lock.
 $bootstrapAncestors = New-Object System.Collections.Stack
@@ -136,7 +138,7 @@ try {
 }
 function Read-YesNo([string]$Prompt, [string]$Default = 'N') {
     while ($true) {
-        $ans = (Read-Host "$Prompt [Y/N，默认 $Default]").Trim()
+        $ans = ([string](Read-Host "$Prompt [Y/N，默认 $Default]")).Trim()
         if ([string]::IsNullOrWhiteSpace($ans)) { $ans = $Default }
         switch -Regex ($ans) {
             '^(y|yes|是)$' { return $true }
@@ -148,39 +150,25 @@ function Read-YesNo([string]$Prompt, [string]$Default = 'N') {
 
 $BoundPreserve = $PSBoundParameters.ContainsKey('PreserveSkills') -or $PSBoundParameters.ContainsKey('PreserveWork') -or $PSBoundParameters.ContainsKey('PreservePlugins')
 $BoundClean = $PSBoundParameters.ContainsKey('CleanSkills') -or $PSBoundParameters.ContainsKey('CleanWork') -or $PSBoundParameters.ContainsKey('CleanPlugins') -or $PSBoundParameters.ContainsKey('CleanAll')
-if ($BoundPreserve -and $BoundClean) {
-    throw '不能同时使用 -Preserve* 和 -Clean* 参数。'
-}
 
-# 非交互模式默认保留用户资产；-Clean* 的范围与 -Yes/-WhatIf 是否存在无关。
-if (-not $InteractiveMode -and -not $BoundPreserve) {
-    $PreserveSkills = $true
-    $PreserveWork = $true
-    $PreservePlugins = $true
-    if ($CleanAll) {
-        $PreserveSkills = $false; $PreserveWork = $false; $PreservePlugins = $false
-    } else {
-        if ($CleanSkills) { $PreserveSkills = $false }
-        if ($CleanWork) { $PreserveWork = $false }
-        if ($CleanPlugins) { $PreservePlugins = $false }
-    }
-}
-
-if ($InteractiveMode -or (-not $BoundPreserve -and -not $BoundClean -and -not $Yes -and -not $WhatIf)) {
+# 默认保留用户资产。Preserve 开关只能缩小显式 Clean 请求的范围。
+# -PreserveX:$false 也不是清理授权；交互确认转换为同一组 Clean 开关。
+$keepSkills = [bool]$PreserveSkills
+$keepWork = [bool]$PreserveWork
+$keepPlugins = [bool]$PreservePlugins
+if (-not $BoundPreserve -and -not $BoundClean -and -not $Yes -and -not $WhatIf) {
     Write-Host ""
     Write-Host "Codex 便携包缓存清理" -ForegroundColor Cyan
-    $all = Read-YesNo "是否清理全部缓存（包括 Skills、work、Plugins）？" 'N'
-    if ($all) {
-        $PreserveSkills = $false; $PreserveWork = $false; $PreservePlugins = $false
-    } else {
+    $CleanAll = Read-YesNo "是否清理全部缓存（包括 Skills、work、Plugins）？" 'N'
+    if (-not $CleanAll) {
         $CleanSkills = Read-YesNo "是否清理 Skills？" 'N'
         $CleanWork = Read-YesNo "是否清理 work？" 'N'
         $CleanPlugins = Read-YesNo "是否清理 Plugins？" 'N'
-        $PreserveSkills = -not $CleanSkills
-        $PreserveWork = -not $CleanWork
-        $PreservePlugins = -not $CleanPlugins
     }
 }
+$PreserveSkills = $keepSkills -or -not ($CleanAll -or $CleanSkills)
+$PreserveWork = $keepWork -or -not ($CleanAll -or $CleanWork)
+$PreservePlugins = $keepPlugins -or -not ($CleanAll -or $CleanPlugins)
 
 $PortableHome = Join-Path $Root 'home-runtime'
 $PortableAppData = Join-Path $Root 'appdata'
@@ -190,13 +178,12 @@ $PortableTmp = Join-Path $Root 'tmp'
 $PortableCache = Join-Path $Root 'cache'
 $env:CODEX_HOME = Join-Path $Root 'home'
 $env:CODEX_SQLITE_HOME = Join-Path $Root 'sqlite'
-$env:HOME = $PortableHome; $env:USERPROFILE = $PortableHome
-$env:APPDATA = $PortableAppData; $env:LOCALAPPDATA = $PortableLocalAppData
-$env:PROGRAMDATA = $PortableProgramData; $env:ALLUSERSPROFILE = $PortableProgramData
-$env:TEMP = $PortableTmp; $env:TMP = $PortableTmp; $env:TMPDIR = $PortableTmp
+# Keep the BAT's isolated startup profile/temp paths throughout this process.
+# No external runtime is launched here. Rebinding the live WinPS process to
+# business directories before confirmation can recreate them during planning.
+# A direct invocation in an already-running shell does not launch a new host.
 $env:XDG_CACHE_HOME = $PortableCache; $env:XDG_CONFIG_HOME = $PortableAppData
 $env:XDG_DATA_HOME = $PortableLocalAppData; $env:XDG_STATE_HOME = Join-Path $PortableLocalAppData 'state'
-$env:PSModuleAnalysisCachePath = Join-Path $PortableLocalAppData 'Microsoft\Windows\PowerShell\ModuleAnalysisCache'
 $env:PIP_CACHE_DIR = Join-Path $PortableCache 'pip'; $env:PYTHONUSERBASE = Join-Path $PortableCache 'python-userbase'
 $env:PYTHONPYCACHEPREFIX = Join-Path $PortableCache 'pycache'; $env:NPM_CONFIG_CACHE = Join-Path $PortableCache 'npm'
 $env:NPM_CONFIG_PREFIX = Join-Path $PortableCache 'npm-prefix'; $env:NPM_CONFIG_GLOBALCONFIG = Join-Path $PortableCache 'npm\global.npmrc'
@@ -216,13 +203,17 @@ $env:APK_LAB_CACHE_DIR = Join-Path $PortableCache 'android\apk-lab'
 $env:APK_LAB_TMP_DIR = Join-Path $Root 'tmp\android'
 $env:APK_LAB_JOBS_DIR = Join-Path $Root 'work\apk-jobs'
 
-foreach ($dir in @('home','home\skills','home\plugins','home\.agents\plugins','home-runtime','home-runtime\.android','sqlite','appdata','localappdata','programdata','tmp','tmp\android','cache','cache\android','cache\android\apktool-framework','cache\android\frida','cache\android\mitmproxy','cache\android\appium','cache\android\apk-lab','logs','work','work\apk-jobs','tool','tool\android')) {
-    $dirPath = Join-Path $Root $dir
-    Assert-PackagePath $dirPath
-    New-Item -ItemType Directory -Force -Path $dirPath | Out-Null
-}
+# 预览和取消不创建运行目录；只在确认执行后重建必要的安全骨架。
 $PluginKeep = Join-Path $Root 'home\plugins\.keep'
-if (-not (Test-Path -LiteralPath $PluginKeep)) { New-Item -ItemType File -Force -Path $PluginKeep | Out-Null }
+function Restore-CleanupSkeleton {
+    foreach ($dir in @('home','home\plugins')) {
+        $dirPath = Join-Path $Root $dir
+        Assert-PackagePath $dirPath
+        New-Item -ItemType Directory -Force -Path $dirPath | Out-Null
+    }
+    Assert-PackagePath $PluginKeep
+    if (-not (Test-Path -LiteralPath $PluginKeep)) { New-Item -ItemType File -Path $PluginKeep | Out-Null }
+}
 
 $Protected = New-Object System.Collections.Generic.List[object]
 # Authorization rules are persistent policy, not cache, even under -CleanAll.
@@ -480,6 +471,7 @@ foreach ($d in $RuntimeDirs) {
     $p=Join-Path $Root $d
     if (-not (Test-Path -LiteralPath $p -ErrorAction Stop)) { continue }
     Assert-PackagePath $p
+    if (Test-IsProtectedPath $p) { continue }
     $items=@(Get-RemovableItems $p)
     if ($items.Count -eq 0) { continue }
     $size=0L; foreach($it in $items){$itemSize=Get-ItemSize $it; $it|Add-Member PortablePlannedSize ([long]$itemSize) -Force; $size+=$itemSize}
@@ -490,30 +482,15 @@ foreach ($d in $RuntimeDirs) {
     exit 1
 }
 if ($plan.Count -eq 0) {
-    if ($WhatIf) {
-        Write-Host "已经很干净，没有可清理的运行期残留。" -ForegroundColor Green
-        if ($null -ne $CleanupPackageFileLock) { $CleanupPackageFileLock.Dispose(); $CleanupPackageFileLock = $null }
-        exit 0
-    }
-    try {
-        # Even when no removable cache remains, restore a missing/stale-safe
-        # generated config to the location-independent bootstrap form.
-        Write-SafeBootstrapConfig
-        Write-Host "已经很干净；安全 bootstrap config 已确认/重建。" -ForegroundColor Green
-        if ($null -ne $CleanupPackageFileLock) { $CleanupPackageFileLock.Dispose(); $CleanupPackageFileLock = $null }
-        exit 0
-    } catch {
-        Write-Host ("[失败] 无法确认/重建安全 bootstrap config：" + $_.Exception.Message) -ForegroundColor Red
-        if ($null -ne $CleanupPackageFileLock) { $CleanupPackageFileLock.Dispose(); $CleanupPackageFileLock = $null }
-        exit 1
-    }
+    Write-Host "已经很干净，没有可清理的运行期残留。" -ForegroundColor Green
 }
+
 Write-Host ""
 Write-Host "将清理以下内容：" -ForegroundColor Yellow
 foreach ($row in $plan) { Write-Host ("  {0,-18} {1,5} 项  {2,12:N0} 字节" -f $row.Dir,$row.Count,$row.Size) }
 Write-Host ("  ---- 合计约 " + [math]::Round($grand / 1MB, 2) + " MB ----") -ForegroundColor Yellow
-if ($WhatIf) { Write-Host "[预览模式] 未删除任何文件。" -ForegroundColor Cyan; if ($null -ne $CleanupPackageFileLock) { $CleanupPackageFileLock.Dispose(); $CleanupPackageFileLock = $null }; exit 0 }
-if (-not $Yes) { if (-not (Read-YesNo "确认执行清理？" 'N')) { Write-Host "已取消，未删除任何文件。" -ForegroundColor Cyan; if ($null -ne $CleanupPackageFileLock) { $CleanupPackageFileLock.Dispose(); $CleanupPackageFileLock = $null }; exit 0 } }
+if ($WhatIf) { [Console]::WriteLine('CLEANUP_PREVIEW'); Write-Host "[预览模式] 未删除任何文件。" -ForegroundColor Cyan; if ($null -ne $CleanupPackageFileLock) { $CleanupPackageFileLock.Dispose(); $CleanupPackageFileLock = $null }; exit 0 }
+if (-not $Yes) { if (-not (Read-YesNo "确认执行清理？" 'N')) { [Console]::WriteLine(); [Console]::WriteLine('CLEANUP_CANCELLED'); Write-Host "已取消，未删除任何文件。" -ForegroundColor Cyan; if ($null -ne $CleanupPackageFileLock) { $CleanupPackageFileLock.Dispose(); $CleanupPackageFileLock = $null }; exit 0 } }
 $freed=0L; $errs=0
 # A locked/unremovable child can make directory removal throw after earlier
 # items have already been removed (including generated config.toml).
@@ -531,9 +508,8 @@ foreach ($row in $plan) {
         }
     }
 }
-New-Item -ItemType Directory -Force -Path (Join-Path $Root 'home\plugins') | Out-Null
-if (-not (Test-Path -LiteralPath $PluginKeep)) { New-Item -ItemType File -Force -Path $PluginKeep | Out-Null }
 try {
+    Restore-CleanupSkeleton
     # config.toml is generated runtime state, not persistent user configuration.
     # Recreate a location-independent fail-safe bootstrap instead of preserving a
     # possibly stale maintenance/YOLO snapshot. portable-extensions.toml is kept.

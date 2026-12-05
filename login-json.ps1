@@ -50,7 +50,8 @@ $HomeDir  = Join-Path $Root "home"
 $TmpDir   = Join-Path $Root "tmp"
 $LogDir   = Join-Path $Root "logs"
 $ScanCachePath = Join-Path $LoginDir "login_json_report.cache.json"
-$ScanCacheVersion = 4
+$ScanCacheVersion = 5
+$ScanErrorCacheSeconds = 60
 
 
 function Clear-StandaloneInheritedEnvironment {
@@ -206,7 +207,8 @@ function Write-Utf8JsonFile {
         [string]$Path,
         $InputObject,
         [int]$Depth = 64,
-        [switch]$Compress
+        [switch]$Compress,
+        [string]$ExpectedRevision = ""
     )
     if (-not (Test-IsUnderDirectory -Path $Path -Directory $Root)) {
         throw "Refusing JSON write outside package or through reparse path: $Path"
@@ -223,6 +225,7 @@ function Write-Utf8JsonFile {
         Write-PortableNewUtf8File -Path $temporaryPath -Text (ConvertTo-PortableJsonText -InputObject $InputObject -Depth $Depth -Compress:$Compress)
         $temporaryOwned = $true
         if (-not (Test-IsUnderDirectory -Path $Path -Directory $Root)) { throw 'Destination path changed during staging.' }
+        if ($ExpectedRevision -and (Get-CredentialFileRevision -Path $Path) -cne $ExpectedRevision) { throw 'Credential revision changed before atomic replacement; kept source.' }
         if (Test-Path -LiteralPath $Path) {
             if (-not (Test-IsPortableSingleLinkRegularFile -Path $Path -Directory $Root)) { throw 'Destination file changed during staging.' }
             [System.IO.File]::Replace($temporaryPath, $Path, $backupPath)
@@ -697,15 +700,73 @@ function Get-CredentialEntriesFromJson {
     return @($entries)
 }
 
+# Revision and entry proofs are internal, never report/cache fields.
+function Get-LoginBytesSha256 {
+    param([byte[]]$Bytes)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash($Bytes))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+
+function Get-CredentialFileRevision {
+    param([string]$Path)
+    if (-not (Test-IsPortableSingleLinkRegularFile -Path $Path -Directory $LoginDir)) {
+        throw 'Credential revision changed or source is unsafe.'
+    }
+    return (Get-LoginBytesSha256 -Bytes ([IO.File]::ReadAllBytes($Path)))
+}
+
+function Get-CredentialEntryIdentity {
+    param($Entry)
+    $credential = Convert-CredentialEntryToCredential $Entry
+    $identity = [ordered]@{ Source=[string]$Entry.Source; AccountId=[string]$credential.AccountId; Entry=$Entry.Json }
+    $text = ConvertTo-PortableJsonText -InputObject $identity -Depth 64 -Compress
+    return (Get-LoginBytesSha256 -Bytes ([Text.Encoding]::UTF8.GetBytes($text)))
+}
+
+function Test-CredentialDeletionProof {
+    param($Result, $Entry)
+    if ($null -eq $Entry -or $Entry.LoadError -or $null -eq $Result) { return $false }
+    if (-not $Result.PSObject.Properties['FileRevision'] -or -not $Result.PSObject.Properties['EntryIdentity']) { return $false }
+    return ([string]$Result.FileRevision -cmatch '^[0-9a-f]{64}$' -and
+        [string]$Result.EntryIdentity -cmatch '^[0-9a-f]{64}$' -and
+        [string]$Result.FileRevision -ceq [string]$Entry.FileRevision -and
+        [string]$Result.EntryIdentity -ceq [string]$Entry.EntryIdentity -and
+        [string]$Result.Source -ceq [string]$Entry.Source -and
+        [int]$Result.CredentialIndex -eq [int]$Entry.CredentialIndex)
+}
+
+function Set-StaleCredentialResult {
+    param($Result)
+    $Result.Status = 'ERROR_KEPT'
+    $Result.Deleted = $false
+    $Result.Message = 'credential revision or target identity changed; kept source and requested rescan'
+    Set-ObjectProperty $Result 'RescanRequired' $true
+}
+
 function Get-CredentialEntriesForFile {
     param([string]$Path)
     try {
         if (-not (Test-IsPortableSingleLinkRegularFile -Path $Path -Directory $LoginDir)) {
             throw "credential path is outside login_json, uses a reparse point, or is a hard link"
         }
-        $raw = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+        # Parse precisely the same bytes whose revision is recorded.
+        $bytes = [IO.File]::ReadAllBytes($Path)
+        $revision = Get-LoginBytesSha256 -Bytes $bytes
+        $memory = [IO.MemoryStream]::new($bytes,$false)
+        $reader = [IO.StreamReader]::new($memory,[Text.Encoding]::UTF8,$true)
+        try { $raw = $reader.ReadToEnd() } finally { $reader.Dispose(); $memory.Dispose() }
         $json = $raw | ConvertFrom-Json
-        return @(Get-CredentialEntriesFromJson -Path $Path -Json $json)
+        if ($raw.TrimStart().StartsWith('[') -and $json -isnot [array]) {
+            $json = if ($null -eq $json) { ,@() } else { ,@($json) }
+        }
+        $entries = @(Get-CredentialEntriesFromJson -Path $Path -Json $json)
+        foreach ($entry in $entries) {
+            if ($entry.LoadError) { continue }
+            Set-ObjectProperty $entry 'FileRevision' $revision
+            Set-ObjectProperty $entry 'EntryIdentity' (Get-CredentialEntryIdentity $entry)
+        }
+        return $entries
     } catch {
         return @([pscustomobject][ordered]@{
             Path = $Path
@@ -1342,7 +1403,9 @@ function Save-CredentialFile {
     param([string]$Path, $Credential)
     $jsonToWrite = $Credential.Json
     if ($null -ne $Credential.RootJson) { $jsonToWrite = $Credential.RootJson }
-    Write-Utf8JsonFile -Path $Path -InputObject $jsonToWrite -Depth 64
+    $revision = [string]$Credential.Entry.FileRevision
+    if ($revision -cnotmatch '^[0-9a-f]{64}$') { throw 'Credential revision unavailable; kept source.' }
+    Write-Utf8JsonFile -Path $Path -InputObject $jsonToWrite -Depth 64 -ExpectedRevision $revision
     # The enumeration FileInfo used by the scan can still describe the old
     # file. Capture metadata only after our own successful credential write.
     # If it cannot be captured safely, retain the normal cache miss behavior.
@@ -1356,19 +1419,21 @@ function Save-CredentialFile {
 }
 
 function Remove-InvalidCredential {
-    param([string]$Path)
-    if (-not (Test-IsUnderDirectory -Path $Path -Directory $LoginDir)) {
-        throw "Refusing to delete outside login_json: $Path"
+    param([string]$Path, [string]$ExpectedRevision)
+    if ($ExpectedRevision -cnotmatch '^[0-9a-f]{64}$' -or
+        (Get-CredentialFileRevision -Path $Path) -cne $ExpectedRevision) {
+        throw 'Credential revision changed before removal; kept source.'
     }
-    Remove-Item -LiteralPath $Path -Force
+    Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
 }
 
 function Write-JsonFile {
-    param([string]$Path, $Json)
-    if (-not (Test-IsUnderDirectory -Path $Path -Directory $LoginDir)) {
-        throw "Refusing to write outside login_json: $Path"
+    param([string]$Path, $Json, [string]$ExpectedRevision)
+    if ($ExpectedRevision -cnotmatch '^[0-9a-f]{64}$' -or
+        -not (Test-IsPortableSingleLinkRegularFile -Path $Path -Directory $LoginDir)) {
+        throw 'Refusing credential rewrite without an exact source revision.'
     }
-    Write-Utf8JsonFile -Path $Path -InputObject $Json -Depth 64
+    Write-Utf8JsonFile -Path $Path -InputObject $Json -Depth 64 -ExpectedRevision $ExpectedRevision
 }
 
 function Add-RemovalIndex {
@@ -1560,74 +1625,87 @@ function Remove-CredentialSourcesFromJson {
 function Prune-InvalidCredentialEntries {
     param($Results)
     $targets = @($Results | Where-Object {
-        $deleteAllowed = $true
-        if ($_.PSObject.Properties["DeleteAllowed"]) {
-            $deleteAllowed = [bool]$_.DeleteAllowed
-        } else {
-            # Older/parallel probe records did not serialize DeleteAllowed; INVALID_KEPT with Source is a multi-entry container candidate.
-            $deleteAllowed = $false
-        }
         $_.Status -eq "INVALID_KEPT" -and
-        -not $deleteAllowed -and
+        $_.PSObject.Properties['DeleteAllowed'] -and -not [bool]$_.DeleteAllowed -and
         -not [string]::IsNullOrWhiteSpace([string]$_.Path) -and
         -not [string]::IsNullOrWhiteSpace([string]$_.Source)
     })
-    if ($targets.Count -eq 0) { return 0 }
-
     $pruned = 0
     foreach ($group in ($targets | Group-Object Path)) {
         $path = [string]$group.Name
-        if (-not (Test-IsPortableSingleLinkRegularFile -Path $path -Directory $LoginDir)) { continue }
         try {
-            $raw = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
-            $json = $raw | ConvertFrom-Json
-            $sources = @($group.Group | ForEach-Object { [string]$_.Source })
-            $updated = Remove-CredentialSourcesFromJson -Json $json -Sources $sources
-            if ($updated.Matched -le 0) { continue }
-
-            $remainingEntries = @(Get-CredentialEntriesFromJson -Path $path -Json $updated.Json | Where-Object { [string]::IsNullOrWhiteSpace([string]$_.LoadError) })
-            $action = ""
+            # Reload once, bind every indexed target to this exact revision and
+            # its source/entry identity. A sibling refresh or outside edit
+            # invalidates the entire pending file group, not just one index.
+            $current = @(Get-CredentialEntriesForFile -Path $path)
+            $sources = @()
+            $valid = $true
+            foreach ($target in @($group.Group)) {
+                $entry = @($current | Where-Object { $_.CredentialIndex -eq $target.CredentialIndex -and $_.Source -ceq $target.Source })
+                if ($entry.Count -ne 1 -or -not (Test-CredentialDeletionProof -Result $target -Entry $entry[0]) -or $target.Source -cin $sources) {
+                    $valid = $false; break
+                }
+                $sources += [string]$target.Source
+            }
+            if (-not $valid) {
+                foreach ($target in @($group.Group)) { Set-StaleCredentialResult $target }
+                continue
+            }
+            $revision = [string]$current[0].FileRevision
+            $updated = Remove-CredentialSourcesFromJson -Json $current[0].RootJson -Sources $sources
+            if ($updated.Matched -ne $sources.Count) {
+                foreach ($target in @($group.Group)) { Set-StaleCredentialResult $target }
+                continue
+            }
+            $remainingEntries = @(Get-CredentialEntriesFromJson -Path $path -Json $updated.Json | Where-Object { -not $_.LoadError })
             if ($remainingEntries.Count -eq 0) {
-                Remove-InvalidCredential $path
+                Remove-InvalidCredential -Path $path -ExpectedRevision $revision
                 $action = "pruned invalid credential entries; removed empty multi-account file"
             } else {
-                Write-JsonFile -Path $path -Json $updated.Json
+                Write-JsonFile -Path $path -Json $updated.Json -ExpectedRevision $revision
                 $action = "pruned invalid credential entries from multi-account file"
             }
-
             foreach ($result in @($group.Group)) {
                 $result.Status = "INVALID_DELETED"
                 $result.Deleted = $true
-                $result.Message = (([string]$result.Message) -replace ';\s*kept multi-account container', '')
                 $result.Message = "$($result.Message); $action"
             }
             $pruned += [int]$updated.Matched
         } catch {
             foreach ($result in @($group.Group)) {
-                $result.Status = "ERROR_KEPT"
-                $result.Message = "$($result.Message); prune failed: $(ConvertTo-SafeMessage $_.Exception.Message)"
-                $result.Deleted = $false
+                if ($_.Exception.Message -like 'Credential revision changed*') { Set-StaleCredentialResult $result }
+                else {
+                    $result.Status = "ERROR_KEPT"
+                    $result.Message = "credential prune failed; source retained; details suppressed"
+                    $result.Deleted = $false
+                }
             }
         }
     }
-
-    if ($pruned -gt 0) {
-        Write-Host "Pruned invalid credential entries from multi-account JSON: $pruned" -ForegroundColor Yellow
-    }
+    if ($pruned -gt 0) { Write-Host "Pruned invalid credential entries from multi-account JSON: $pruned" -ForegroundColor Yellow }
     return $pruned
+}
+
+function Get-StructuredAuthErrorCode {
+    param($Response)
+    if ($null -eq $Response) { return '' }
+    $json = Get-ObjectProperty $Response 'Json'
+    if ($null -eq $json) {
+        try { $json = ([string]$Response.Body) | ConvertFrom-Json -ErrorAction Stop } catch { return '' }
+    }
+    if ($null -eq $json -or $json -is [array] -or $json -is [string]) { return '' }
+    $errorValue = Get-ObjectProperty $json 'error'
+    $code = if ($errorValue -is [string]) { $errorValue }
+            elseif ($null -ne $errorValue) { Get-StringProperty $errorValue @('code') }
+            else { Get-StringProperty $json @('code') }
+    if ([string]$code -cmatch '^[a-z][a-z0-9_]{0,63}$') { return [string]$code }
+    return ''
 }
 
 function Test-PermanentRefreshFailure {
     param($Response)
-    if ($Response.StatusCode -notin @(400, 401, 403)) { return $false }
-    $body = $Response.Body
-    if ([string]::IsNullOrWhiteSpace($body)) { return $Response.StatusCode -eq 401 }
-    $lower = $body.ToLowerInvariant()
-    if (Test-TransientHttpBlock $Response) { return $false }
-    foreach ($code in @("refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated", "invalid_grant", "invalid_token")) {
-        if ($lower.Contains($code)) { return $true }
-    }
-    return $Response.StatusCode -eq 401
+    if ($null -eq $Response -or $Response.StatusCode -notin @(400,401,403) -or (Test-TransientHttpBlock $Response)) { return $false }
+    return ((Get-StructuredAuthErrorCode $Response) -cin @('invalid_grant','refresh_token_expired','refresh_token_reused','refresh_token_invalidated','refresh_token_revoked'))
 }
 
 function Test-TransientHttpBlock {
@@ -1647,22 +1725,11 @@ function Test-TransientHttpBlock {
     return $false
 }
 
+# Model errors can request a bounded refresh, never authorize deletion.
 function Test-DefinitiveAuthFailure {
     param($Response)
-    if ($null -eq $Response) { return $false }
-    if ($Response.StatusCode -eq 401) { return $true }
-    if ($Response.StatusCode -ne 403) { return $false }
-    if (Test-TransientHttpBlock $Response) { return $false }
-    $body = [string]$Response.Body
-    if ([string]::IsNullOrWhiteSpace($body)) { return $false }
-    $lower = $body.ToLowerInvariant()
-    foreach ($marker in @(
-        "invalid_token", "token_expired", "session_expired", "expired access token",
-        "invalid session", "unauthorized", "authentication required"
-    )) {
-        if ($lower.Contains($marker)) { return $true }
-    }
-    return $false
+    if ($null -eq $Response -or $Response.StatusCode -notin @(401,403) -or (Test-TransientHttpBlock $Response)) { return $false }
+    return ((Get-StructuredAuthErrorCode $Response) -cin @('invalid_token','token_expired','session_expired','access_token_expired','invalid_access_token'))
 }
 
 # Refresh keeps the canonical fields already used by the checker and updates
@@ -1678,8 +1745,15 @@ function Refresh-Credential {
     param([string]$Path, $Credential)
 
     if ([string]::IsNullOrWhiteSpace($Credential.RefreshToken)) {
-        return [pscustomobject]@{ Success = $false; Permanent = $true; Message = "missing refresh_token" }
+        return [pscustomobject]@{ Success = $false; Permanent = $false; Message = "missing refresh_token; kept source" }
     }
+
+    # A refresh can rotate tokens. Refuse a stale input before the request.
+    try {
+        if ((Get-CredentialFileRevision -Path $Path) -cne [string]$Credential.Entry.FileRevision) {
+            return [pscustomobject]@{ Success=$false; Permanent=$false; RescanRequired=$true; Message='credential revision changed before refresh' }
+        }
+    } catch { return [pscustomobject]@{ Success=$false; Permanent=$false; RescanRequired=$true; Message='credential source changed or is unreadable before refresh' } }
 
     $body = [ordered]@{
         client_id = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -1751,14 +1825,18 @@ function Refresh-Credential {
             $Credential.Plan = Get-JwtAuthField $Credential.Payload "chatgpt_plan_type"
         }
 
-        Save-CredentialFile -Path $Path -Credential $Credential
+        try { Save-CredentialFile -Path $Path -Credential $Credential }
+        catch {
+            # Never turn a failed local commit into a permanent server rejection.
+            return [pscustomobject]@{ Success=$false; Permanent=$false; RescanRequired=($_.Exception.Message -like 'Credential revision changed*'); Message='refresh could not be safely saved; source retained' }
+        }
         return [pscustomobject]@{ Success = $true; Permanent = $false; Message = "refreshed" }
     }
 
     $permanent = Test-PermanentRefreshFailure $response
-    $message = $response.Error
-    if ([string]::IsNullOrWhiteSpace($message)) { $message = ConvertTo-SafeMessage $response.Body }
-    if ([string]::IsNullOrWhiteSpace($message)) { $message = "refresh http $($response.StatusCode)" }
+    # Do not echo an arbitrary response body or a credential-bearing header.
+    $message = "refresh http $([int]$response.StatusCode); credential retained unless explicitly invalid"
+    if ($permanent) { $message = 'refresh rejected: ' + (Get-StructuredAuthErrorCode $response) }
     return [pscustomobject]@{ Success = $false; Permanent = $permanent; Message = $message }
 }
 
@@ -1953,32 +2031,39 @@ function New-ScanResult {
         Deleted = $false
         DeleteAllowed = $deleteAllowed
         Credential = $null
+        FileRevision = $(if ($null -ne $Entry -and $Entry.PSObject.Properties['FileRevision']) { [string]$Entry.FileRevision } else { '' })
+        EntryIdentity = $(if ($null -ne $Entry -and $Entry.PSObject.Properties['EntryIdentity']) { [string]$Entry.EntryIdentity } else { '' })
+        RescanRequired = $false
     }
 }
 
+# Called only after a structured permanent refresh rejection.
 function Set-DeletedResult {
     param($Result, [string]$Path, [string]$Message, $Entry = $null)
-    $deleteAllowed = $true
-    if ($null -ne $Entry -and $Entry.PSObject.Properties["DeleteAllowed"]) {
-        $deleteAllowed = [bool]$Entry.DeleteAllowed
-    } elseif ($Result.PSObject.Properties["DeleteAllowed"]) {
-        $deleteAllowed = [bool]$Result.DeleteAllowed
-    }
-    if (-not $deleteAllowed) {
+    if (-not $Result.DeleteAllowed) {
         $Result.Status = "INVALID_KEPT"
-        $Result.Message = "$Message; kept multi-account container"
+        $Result.Message = "$Message; kept multi-account container pending verified pruning"
         $Result.Deleted = $false
         return
     }
     try {
-        Remove-InvalidCredential $Path
+        $current = @(Get-CredentialEntriesForFile -Path $Path)
+        if ($current.Count -ne 1 -or -not $current[0].DeleteAllowed -or
+            -not (Test-CredentialDeletionProof -Result $Result -Entry $current[0])) {
+            Set-StaleCredentialResult $Result
+            return
+        }
+        Remove-InvalidCredential -Path $Path -ExpectedRevision $Result.FileRevision
         $Result.Status = "INVALID_DELETED"
         $Result.Message = $Message
         $Result.Deleted = $true
     } catch {
-        $Result.Status = "ERROR_KEPT"
-        $Result.Message = "$Message; delete failed: $(ConvertTo-SafeMessage $_.Exception.Message)"
-        $Result.Deleted = $false
+        if ($_.Exception.Message -like 'Credential revision changed*') { Set-StaleCredentialResult $Result }
+        else {
+            $Result.Status = "ERROR_KEPT"
+            $Result.Message = "credential deletion failed; source retained; details suppressed"
+            $Result.Deleted = $false
+        }
     }
 }
 
@@ -2002,6 +2087,8 @@ function Test-CredentialFile {
 
     try {
         $cred = Read-CredentialFile -Path $Path -CredentialIndex $CredentialIndex -Entry $Entry
+        $Entry = $cred.Entry
+        $result = New-ScanResult -Path $Path -Entry $Entry
         $result.Email = $cred.Email
         $result.AccountId = $cred.AccountId
         $result.Plan = $cred.Plan
@@ -2015,12 +2102,14 @@ function Test-CredentialFile {
         return [pscustomobject]$result
     }
 
-    if ([string]::IsNullOrWhiteSpace($cred.AccessToken)) {
-        Set-DeletedResult -Result $result -Path $Path -Message "missing access_token/accessToken" -Entry $Entry
+    if ([string]::IsNullOrWhiteSpace($cred.AccessToken) -and [string]::IsNullOrWhiteSpace($cred.RefreshToken)) {
+        $result.Status = "ERROR_KEPT"
+        $result.Message = "missing access and refresh token; kept source"
         return [pscustomobject]$result
     }
 
-    $needRefresh = $false
+    $needRefresh = [string]::IsNullOrWhiteSpace($cred.AccessToken)
+    $refreshedThisCheck = $false
     if (-not [string]::IsNullOrWhiteSpace($cred.IdToken) -and $null -ne $cred.Payload) {
         $exp = Get-JwtExpiration $cred.IdToken
         if ($null -ne $exp -and $exp -lt (Get-Date).ToUniversalTime().AddMinutes(2)) {
@@ -2048,9 +2137,11 @@ function Test-CredentialFile {
             } else {
                 $result.Status = "ERROR_KEPT"
                 $result.Message = ("refresh transient error: " + $refresh.Message)
+                if ($refresh.PSObject.Properties['RescanRequired'] -and $refresh.RescanRequired) { Set-StaleCredentialResult $result }
             }
             return [pscustomobject]$result
         }
+        $refreshedThisCheck = $true
     }
 
     if ([string]::IsNullOrWhiteSpace($cred.AccountId)) {
@@ -2060,63 +2151,43 @@ function Test-CredentialFile {
         if ([string]::IsNullOrWhiteSpace($cred.AccountId)) { $cred.AccountId = Get-JwtAuthField $cred.Payload "chatgpt_account_id" }
     }
     if ([string]::IsNullOrWhiteSpace($cred.AccountId)) {
-        Set-DeletedResult -Result $result -Path $Path -Message "missing account_id/chatgpt_account_id/account.id" -Entry $Entry
+        $result.Status = "ERROR_KEPT"
+        $result.Message = "missing account identity; kept source"
         return [pscustomobject]$result
     }
 
     $modelsResponse = Invoke-Models -Credential $cred -ClientVersion $ClientVersion
     if ($modelsResponse.PSObject.Properties["Network"]) { $result.Network = [string]$modelsResponse.Network }
-    if ($modelsResponse.StatusCode -in @(401, 403)) {
-        if (Test-TransientHttpBlock $modelsResponse) {
-            $result.Status = "ERROR_KEPT"
-            $result.Message = "models endpoint returned 403 network/proxy challenge; kept credential"
-            return [pscustomobject]$result
-        }
-        if ($modelsResponse.StatusCode -eq 403 -and -not (Test-DefinitiveAuthFailure $modelsResponse)) {
-            $result.Status = "ERROR_KEPT"
-            $result.Message = "models endpoint returned ambiguous 403; kept credential to avoid deleting a valid account"
-            return [pscustomobject]$result
-        }
-        if ([string]::IsNullOrWhiteSpace($cred.RefreshToken)) {
-            Set-DeletedResult -Result $result -Path $Path -Message "models endpoint returned unauthorized and no refresh_token is available" -Entry $Entry
-            return [pscustomobject]$result
-        }
-        $refresh = Refresh-Credential -Path $Path -Credential $cred
-        if (-not $refresh.Success) {
-            if ($refresh.Permanent) {
-                Set-DeletedResult -Result $result -Path $Path -Message ("models auth failed and refresh rejected: " + $refresh.Message) -Entry $Entry
-            } else {
-                $result.Status = "ERROR_KEPT"
-                $result.Message = ("models auth failed; refresh transient error: " + $refresh.Message)
+    if ($modelsResponse.StatusCode -in @(401,403)) {
+        # Ambiguous/empty/model-only unauthorized responses are not proof of
+        # permanent token revocation. Only an explicit refresh rejection may
+        # authorize pruning; never refresh twice in one credential check.
+        if (-not $refreshedThisCheck -and -not [string]::IsNullOrWhiteSpace($cred.RefreshToken) -and
+            (Test-DefinitiveAuthFailure $modelsResponse)) {
+            $refresh = Refresh-Credential -Path $Path -Credential $cred
+            if (-not $refresh.Success) {
+                if ($refresh.Permanent) {
+                    Set-DeletedResult -Result $result -Path $Path -Message ("models auth failed and refresh rejected: " + $refresh.Message) -Entry $Entry
+                } else {
+                    $result.Status = "ERROR_KEPT"
+                    $result.Message = ("models auth failed; refresh transient error: " + $refresh.Message)
+                    if ($refresh.PSObject.Properties['RescanRequired'] -and $refresh.RescanRequired) { Set-StaleCredentialResult $result }
+                }
+                return [pscustomobject]$result
             }
-            return [pscustomobject]$result
+            $modelsResponse = Invoke-Models -Credential $cred -ClientVersion $ClientVersion
+            if ($modelsResponse.PSObject.Properties["Network"]) { $result.Network = [string]$modelsResponse.Network }
         }
-        $modelsResponse = Invoke-Models -Credential $cred -ClientVersion $ClientVersion
-        if ($modelsResponse.PSObject.Properties["Network"]) { $result.Network = [string]$modelsResponse.Network }
     }
-
-    if ($modelsResponse.PSObject.Properties["Network"]) { $result.Network = [string]$modelsResponse.Network }
-    if ($modelsResponse.StatusCode -in @(401, 403)) {
-        if (Test-TransientHttpBlock $modelsResponse) {
-            $result.Status = "ERROR_KEPT"
-            $result.Message = "models endpoint returned 403 network/proxy challenge after refresh; kept credential"
-            return [pscustomobject]$result
-        }
-        if ($modelsResponse.StatusCode -eq 403 -and -not (Test-DefinitiveAuthFailure $modelsResponse)) {
-            $result.Status = "ERROR_KEPT"
-            $result.Message = "models endpoint returned ambiguous 403 after refresh; kept credential"
-            return [pscustomobject]$result
-        }
-        Set-DeletedResult -Result $result -Path $Path -Message "models endpoint returned unauthorized after refresh" -Entry $Entry
+    if ($modelsResponse.StatusCode -in @(401,403)) {
+        $result.Status = "ERROR_KEPT"
+        $result.Message = "models endpoint returned http $([int]$modelsResponse.StatusCode); no permanent refresh rejection; kept source"
         return [pscustomobject]$result
     }
 
     if ($modelsResponse.StatusCode -lt 200 -or $modelsResponse.StatusCode -ge 300 -or $null -eq $modelsResponse.Json) {
         $result.Status = "ERROR_KEPT"
-        $msg = $modelsResponse.Error
-        if ([string]::IsNullOrWhiteSpace($msg)) { $msg = ConvertTo-SafeMessage $modelsResponse.Body }
-        if ([string]::IsNullOrWhiteSpace($msg)) { $msg = "models http $($modelsResponse.StatusCode)" }
-        $result.Message = $msg
+        $result.Message = "models http $([int]$modelsResponse.StatusCode); response details suppressed"
         return [pscustomobject]$result
     }
 
@@ -2161,9 +2232,12 @@ function Write-Report {
         $Results,
         [string]$ClientVersion,
         [int]$TotalFiles = 0,
-        [int]$ScanLimit = 0
+        [int]$ScanLimit = 0,
+        [switch]$Partial
     )
-    $csvPath = Join-Path $LoginDir "login_json_report.csv"
+    $finalPath = Join-Path $LoginDir "login_json_report.csv"
+    $partialPath = $finalPath + '.partial'
+    $csvPath = if ($Partial) { $partialPath } else { $finalPath }
     if (-not (Test-IsUnderDirectory -Path $csvPath -Directory $LoginDir)) {
         throw "Refusing report write outside login_json or through reparse path: $csvPath"
     }
@@ -2189,6 +2263,9 @@ function Write-Report {
     }
     # Materialize ordinary rows before the Windows PowerShell 5.1 array binder.
     Write-Utf8CsvFileAtomic -Path $csvPath -Rows ($csvRows.ToArray())
+    if (-not $Partial -and (Test-IsPortableSingleLinkRegularFile -Path $partialPath -Directory $LoginDir)) {
+        Remove-Item -LiteralPath $partialPath -Force -ErrorAction SilentlyContinue
+    }
     return $csvPath
 }
 
@@ -2207,9 +2284,9 @@ function Save-PartialReport {
             }
         }
         if ($Results -is [System.Collections.ArrayList]) {
-            [void](Write-Report -Results @($Results.ToArray()) -ClientVersion "" -TotalFiles 0 -ScanLimit 0)
+            [void](Write-Report -Results @($Results.ToArray()) -ClientVersion "" -TotalFiles 0 -ScanLimit 0 -Partial)
         } else {
-            [void](Write-Report -Results @($Results) -ClientVersion "" -TotalFiles 0 -ScanLimit 0)
+            [void](Write-Report -Results @($Results) -ClientVersion "" -TotalFiles 0 -ScanLimit 0 -Partial)
         }
         $script:LastPartialReportWriteUtc = $now
     } catch {}
@@ -2268,6 +2345,12 @@ function ConvertTo-ResultRecord {
         Message = $Result.Message
         Deleted = $Result.Deleted
         DeleteAllowed = $(if ($Result.PSObject.Properties["DeleteAllowed"]) { [bool]$Result.DeleteAllowed } else { $true })
+    }
+    if ($IncludeSavedFileState) {
+        # These proofs are transient; never persist them in the report cache.
+        foreach ($name in @('FileRevision','EntryIdentity','RescanRequired')) {
+            if ($Result.PSObject.Properties[$name]) { Set-ObjectProperty $record $name $Result.$name }
+        }
     }
     # This metadata travels only from an owned probe to the scheduler. It is
     # not copied into persistent per-account report records.
@@ -2434,6 +2517,12 @@ function Read-ScanCache {
 
         $results = @(Resolve-ScanCacheResultPaths -Results @($cache.results))
         if ($results.Count -eq 0 -and $files.Count -gt 0) { return $null }
+        if (@($results | Where-Object { $_.Status -eq 'ERROR_KEPT' }).Count -gt 0) {
+            $generated = [DateTimeOffset]::MinValue
+            if (-not [DateTimeOffset]::TryParse([string]$cache.generated_at,[ref]$generated)) { return $null }
+            $age = ([DateTimeOffset]::UtcNow - $generated).TotalSeconds
+            if ($age -lt 0 -or $age -ge $ScanErrorCacheSeconds) { return $null }
+        }
         return $results
     } catch {
         return $null
@@ -2456,6 +2545,9 @@ function Read-CsvReportCache {
         }
 
         $rows = @(Import-Csv -LiteralPath $csvPath -Encoding UTF8)
+        # Legacy CSV has no authoritative generated_at or file revision.
+        # If it contains a retained error, force a fresh scan instead.
+        if (@($rows | Where-Object { $_.'状态' -eq 'ERROR_KEPT' }).Count -gt 0) { return $null }
         $records = New-Object System.Collections.ArrayList
         foreach ($row in $rows) {
             if (([string]$row.'状态') -ne "VALID") { continue }
@@ -2774,8 +2866,9 @@ function Scan-LoginJson {
     if (-not $SkipPrune) {
         $prunedCount = Prune-InvalidCredentialEntries -Results $results
     }
-    if ($prunedCount -gt 0) {
-        Write-Host "Credential indexes changed after pruning; rescanning once before writing cache and reports." -ForegroundColor Cyan
+    $needsRescan = @($results | Where-Object { $_.PSObject.Properties['RescanRequired'] -and $_.RescanRequired }).Count -gt 0
+    if (-not $SkipPrune -and ($prunedCount -gt 0 -or $needsRescan)) {
+        Write-Host "Credential revision or indexes changed; rescanning once before writing cache and reports." -ForegroundColor Cyan
         return @(Scan-LoginJson -SkipPrune)
     }
     $reportPath = Write-Report -Results $results -ClientVersion $clientVersion -TotalFiles $allFiles.Count -ScanLimit $scanLimit

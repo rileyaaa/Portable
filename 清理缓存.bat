@@ -77,22 +77,33 @@ for %%D in ("home" "sqlite" "tmp" "home-runtime" "appdata" "localappdata" "progr
     )
   )
 )
-for %%D in ("home" "sqlite" "tmp" "home-runtime" "appdata" "localappdata" "programdata" "cache" "login_json") do if not exist "%~dp0%%~D" mkdir "%~dp0%%~D" >nul 2>nul
+rem WinPS creates profile/AppData and temp paths before executing any command.
+rem Keep both trusted-engine invocations in a fresh owned startup directory,
+rem never in real business state or the caller's host profile/temp directory.
+set "RANDOM="
+set "_CODEX_CLEANUP_STARTUP=%~dp0.codex-cleanup-startup-%RANDOM%-%RANDOM%-%RANDOM%"
+if exist "%_CODEX_CLEANUP_STARTUP%" exit /b 3
+mkdir "%_CODEX_CLEANUP_STARTUP%" >nul 2>nul
+if not "%ERRORLEVEL%"=="0" exit /b 3
+set "CODEX_REPARSE_TARGET=%_CODEX_CLEANUP_STARTUP%"
+call :RejectReparse
+if errorlevel 1 exit /b 3
 set "CODEX_HOME=%~dp0home"
 set "CODEX_SQLITE_HOME=%~dp0sqlite"
-set "HOME=%~dp0home-runtime"
-set "USERPROFILE=%~dp0home-runtime"
+set "HOME=%_CODEX_CLEANUP_STARTUP%"
+set "USERPROFILE=%_CODEX_CLEANUP_STARTUP%"
 set "HOMEDRIVE=%~d0"
-set "HOMEPATH=%~p0home-runtime"
-set "APPDATA=%~dp0appdata"
-set "LOCALAPPDATA=%~dp0localappdata"
-set "PROGRAMDATA=%~dp0programdata"
-set "ALLUSERSPROFILE=%~dp0programdata"
-set "TEMP=%~dp0tmp"
-set "TMP=%~dp0tmp"
-set "TMPDIR=%~dp0tmp"
+for %%A in ("%_CODEX_CLEANUP_STARTUP%") do set "HOMEPATH=%%~pnxA"
+set "APPDATA=%_CODEX_CLEANUP_STARTUP%\AppData\Roaming"
+set "LOCALAPPDATA=%_CODEX_CLEANUP_STARTUP%\AppData\Local"
+set "PROGRAMDATA=%_CODEX_CLEANUP_STARTUP%"
+set "ALLUSERSPROFILE=%_CODEX_CLEANUP_STARTUP%"
+set "TEMP=%_CODEX_CLEANUP_STARTUP%"
+set "TMP=%_CODEX_CLEANUP_STARTUP%"
+set "TMPDIR=%_CODEX_CLEANUP_STARTUP%"
+set "_CODEX_CLEANUP_PAUSE="
 set "POWERSHELL_TELEMETRY_OPTOUT=1"
-set "PSModuleAnalysisCachePath=%~dp0localappdata\Microsoft\Windows\PowerShell\ModuleAnalysisCache"
+set "PSModuleAnalysisCachePath=NUL"
 rem WinPS5.1 startup: do not trigger AllUsers insertion by including PSHOME.
 set "PSModulePath=%~dp0cache\powershell\modules"
 set "XDG_CACHE_HOME=%~dp0cache"
@@ -147,17 +158,83 @@ set "_CODEX_BOOTSTRAP_CODE2="
 rem Do not inherit caller-supplied CLR profiling configuration into the trusted engine.
 for %%V in (COR_ENABLE_PROFILING COR_ENABLE_PROFILING_32 COR_ENABLE_PROFILING_64 COR_ENABLE_PROFILING_ARM32 COR_ENABLE_PROFILING_ARM64 COR_ENABLE_PROFILING_X86 COR_ENABLE_PROFILING_X64 COR_PROFILER COR_PROFILER_32 COR_PROFILER_64 COR_PROFILER_ARM32 COR_PROFILER_ARM64 COR_PROFILER_X86 COR_PROFILER_X64 COR_PROFILER_PATH COR_PROFILER_PATH_32 COR_PROFILER_PATH_64 COR_PROFILER_PATH_ARM32 COR_PROFILER_PATH_ARM64 COR_PROFILER_PATH_X86 COR_PROFILER_PATH_X64) do set "%%V="
 for %%V in (CORECLR_ENABLE_PROFILING CORECLR_ENABLE_PROFILING_32 CORECLR_ENABLE_PROFILING_64 CORECLR_ENABLE_PROFILING_ARM32 CORECLR_ENABLE_PROFILING_ARM64 CORECLR_ENABLE_PROFILING_X86 CORECLR_ENABLE_PROFILING_X64 CORECLR_PROFILER CORECLR_PROFILER_32 CORECLR_PROFILER_64 CORECLR_PROFILER_ARM32 CORECLR_PROFILER_ARM64 CORECLR_PROFILER_X86 CORECLR_PROFILER_X64 CORECLR_PROFILER_PATH CORECLR_PROFILER_PATH_32 CORECLR_PROFILER_PATH_64 CORECLR_PROFILER_PATH_ARM32 CORECLR_PROFILER_PATH_ARM64 CORECLR_PROFILER_PATH_X86 CORECLR_PROFILER_PATH_X64) do set "%%V="
-"%_CODEX_BOOTSTRAP_PS%" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$env:PSModulePath=$PSHOME+'\Modules'; $ErrorActionPreference='Stop'; try { $sys=[IO.Path]::GetFullPath([Environment]::SystemDirectory).TrimEnd('\'); $win=[IO.Path]::GetFullPath([Environment]::GetFolderPath('Windows')).TrimEnd('\'); $engine=Join-Path $sys 'WindowsPowerShell\v1.0\powershell.exe'; if($sys -ine $env:_CODEX_CMD_DIR -or $win -ine $env:_CODEX_WINDOWS_ROOT -or $engine -ine $env:_CODEX_BOOTSTRAP_PS -or (Split-Path -Parent $engine) -ine $PSHOME -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){throw 'system engine'}; function Check([string]$p,[bool]$file) { $p=[IO.Path]::GetFullPath($p); if($p -notmatch '^[A-Za-z]:\\' -or $p.Substring(2).Contains(':')){throw 'path'}; $leaf=$true; $c=$p; while($c){$i=Get-Item -LiteralPath $c -Force -ErrorAction Stop; if(($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'}; if($leaf -and $file){if($i.PSIsContainer -or $null -eq $i.PSObject.Properties['LinkType'] -or [string]$i.LinkType -eq 'HardLink' -or ([string]$i.Mode).Contains('l')){throw 'file'}}elseif(-not $i.PSIsContainer){throw 'parent'}; $leaf=$false; $c=[IO.Path]::GetDirectoryName($c.TrimEnd('\'))}; return $p }; $r=Check $env:_CODEX_BOOTSTRAP_ROOT $false; $r=$r.TrimEnd('\'); if($r.Contains(';')){throw 'semicolon'}; $e=Check $env:_CODEX_BOOTSTRAP_ENTRYDIR $false; $cwd=Check ([Environment]::CurrentDirectory) $false; if(-not ($cwd.Equals($r,[StringComparison]::OrdinalIgnoreCase) -or $cwd.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase))){throw 'cwd'}; foreach($raw in @($env:_CODEX_BOOTSTRAP_CODE1,$env:_CODEX_BOOTSTRAP_CODE2)){if($raw){$p=Check $raw $true; if(-not $p.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'boundary'}}}; exit 0 } catch { [Console]::Error.WriteLine('Safety stop: unsafe package/code/cwd; target NOT EXECUTED.'); exit 3 }"
-if not "%ERRORLEVEL%"=="0" exit /b 3
+"%_CODEX_BOOTSTRAP_PS%" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$env:PSModulePath=$PSHOME+'\Modules'; $ErrorActionPreference='Stop'; try { $sys=[IO.Path]::GetFullPath([Environment]::SystemDirectory).TrimEnd('\'); $win=[IO.Path]::GetFullPath([Environment]::GetFolderPath('Windows')).TrimEnd('\'); $engine=Join-Path $sys 'WindowsPowerShell\v1.0\powershell.exe'; if($sys -ine $env:_CODEX_CMD_DIR -or $win -ine $env:_CODEX_WINDOWS_ROOT -or $engine -ine $env:_CODEX_BOOTSTRAP_PS -or (Split-Path -Parent $engine) -ine $PSHOME -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){throw 'system engine'}; function Check([string]$p,[bool]$file) { $p=[IO.Path]::GetFullPath($p); if($p -notmatch '^[A-Za-z]:\\' -or $p.Substring(2).Contains(':')){throw 'path'}; $leaf=$true; $c=$p; while($c){$i=Get-Item -LiteralPath $c -Force -ErrorAction Stop; if(($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'}; if($leaf -and $file){if($i.PSIsContainer -or $null -eq $i.PSObject.Properties['LinkType'] -or [string]$i.LinkType -eq 'HardLink' -or ([string]$i.Mode).Contains('l')){throw 'file'}}elseif(-not $i.PSIsContainer){throw 'parent'}; $leaf=$false; $c=[IO.Path]::GetDirectoryName($c.TrimEnd('\'))}; return $p }; $r=Check $env:_CODEX_BOOTSTRAP_ROOT $false; $r=$r.TrimEnd('\'); if($r.Contains(';')){throw 'semicolon'}; $e=Check $env:_CODEX_BOOTSTRAP_ENTRYDIR $false; $cwd=Check ([Environment]::CurrentDirectory) $false; if(-not ($cwd.Equals($r,[StringComparison]::OrdinalIgnoreCase) -or $cwd.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase))){throw 'cwd'}; foreach($raw in @($env:_CODEX_BOOTSTRAP_CODE1,$env:_CODEX_BOOTSTRAP_CODE2)){if($raw){$p=Check $raw $true; if(-not $p.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'boundary'}}}; exit 0 } catch { [Console]::Error.WriteLine('Safety stop: unsafe package/code/cwd; target NOT EXECUTED.'); exit 3 }" <nul
+if not "%ERRORLEVEL%"=="0" goto BootstrapRejected
 if not "%~1"=="" goto RunWithArguments
+set "_CODEX_CLEANUP_PAUSE=1"
 "%_CODEX_BOOTSTRAP_PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dpn0.ps1" -InteractiveMode
 set "CODEX_EXIT_CODE=%ERRORLEVEL%"
-pause
-exit /b %CODEX_EXIT_CODE%
+goto FinishCleanup
 :RunWithArguments
 "%_CODEX_BOOTSTRAP_PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dpn0.ps1" %*
 set "CODEX_EXIT_CODE=%ERRORLEVEL%"
+goto FinishCleanup
+:BootstrapRejected
+set "CODEX_EXIT_CODE=3"
+:FinishCleanup
+rem Both WinPS children have exited. Reclaim only the exact startup artifacts
+rem in this invocation's fresh directory. Never recursively delete, never
+rem touch a pre-existing path, and fail closed on an unexpected residual.
+call :RemoveStartupFile "AppData\Local\Microsoft\Windows\PowerShell\StartupProfileData-NonInteractive"
+if errorlevel 1 goto StartupCleanupFailed
+call :RemoveStartupFile "AppData\Local\Microsoft\Windows\PowerShell\StartupProfileData-Interactive"
+if errorlevel 1 goto StartupCleanupFailed
+call :RemoveStartupDirectory "AppData\Local\Microsoft\Windows\PowerShell"
+if errorlevel 1 goto StartupCleanupFailed
+call :RemoveStartupDirectory "AppData\Local\Microsoft\Windows"
+if errorlevel 1 goto StartupCleanupFailed
+call :RemoveStartupDirectory "AppData\Local\Microsoft"
+if errorlevel 1 goto StartupCleanupFailed
+call :RemoveStartupDirectory "AppData\Local"
+if errorlevel 1 goto StartupCleanupFailed
+call :RemoveStartupDirectory "AppData\Roaming"
+if errorlevel 1 goto StartupCleanupFailed
+call :RemoveStartupDirectory "AppData"
+if errorlevel 1 goto StartupCleanupFailed
+set "CODEX_REPARSE_TARGET=%_CODEX_CLEANUP_STARTUP%"
+call :RejectReparse
+if errorlevel 1 goto StartupCleanupFailed
+rd "%_CODEX_CLEANUP_STARTUP%" 2>nul
+if not "%ERRORLEVEL%"=="0" goto StartupCleanupFailed
+if exist "%_CODEX_CLEANUP_STARTUP%" goto StartupCleanupFailed
+goto CleanupExit
+:StartupCleanupFailed
+echo [Codex] CLEANUP_STARTUP_REMAINDER: refused unsafe or unexpected startup residue in "%_CODEX_CLEANUP_STARTUP%".
+if "%CODEX_EXIT_CODE%"=="0" set "CODEX_EXIT_CODE=4"
+:CleanupExit
+if defined _CODEX_CLEANUP_PAUSE pause
 exit /b %CODEX_EXIT_CODE%
+:RemoveStartupFile
+setlocal DisableDelayedExpansion
+set "CODEX_REPARSE_TARGET=%_CODEX_CLEANUP_STARTUP%\%~1"
+if not exist "%CODEX_REPARSE_TARGET%" goto StartupPathAbsent
+call :RejectReparse
+if errorlevel 1 goto StartupPathUnsafe
+set "_CODEX_STARTUP_ATTR="
+for %%A in ("%CODEX_REPARSE_TARGET%") do set "_CODEX_STARTUP_ATTR=%%~aA"
+if not "%_CODEX_STARTUP_ATTR:~0,1%"=="-" goto StartupPathUnsafe
+del /q "%CODEX_REPARSE_TARGET%" >nul 2>nul
+if not "%ERRORLEVEL%"=="0" goto StartupPathUnsafe
+if exist "%CODEX_REPARSE_TARGET%" goto StartupPathUnsafe
+goto StartupPathAbsent
+:RemoveStartupDirectory
+setlocal DisableDelayedExpansion
+set "CODEX_REPARSE_TARGET=%_CODEX_CLEANUP_STARTUP%\%~1"
+if not exist "%CODEX_REPARSE_TARGET%" goto StartupPathAbsent
+call :RejectReparse
+if errorlevel 1 goto StartupPathUnsafe
+set "_CODEX_STARTUP_ATTR="
+for %%A in ("%CODEX_REPARSE_TARGET%") do set "_CODEX_STARTUP_ATTR=%%~aA"
+if /i not "%_CODEX_STARTUP_ATTR:~0,1%"=="d" goto StartupPathUnsafe
+rd "%CODEX_REPARSE_TARGET%" 2>nul
+if not "%ERRORLEVEL%"=="0" goto StartupPathUnsafe
+if exist "%CODEX_REPARSE_TARGET%" goto StartupPathUnsafe
+:StartupPathAbsent
+endlocal
+exit /b 0
+:StartupPathUnsafe
+endlocal
+exit /b 1
 :InvalidSystemEngine
 echo [Codex] Safety stop: unable to locate a trusted Windows System32 PowerShell 5.1 engine. Target NOT EXECUTED.
 echo [Codex] Engine check: %_CODEX_ENGINE_CHECK%

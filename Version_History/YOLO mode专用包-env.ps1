@@ -351,11 +351,32 @@ function Import-CodexPortableLocalEnv {
     $singleAssignmentPattern = '^\s*\$env:([A-Za-z_][A-Za-z0-9_]*)\s*=\s*''((?:''''|[^''])*)''\s*(?:#.*)?$'
     $pending = New-Object 'System.Collections.Generic.List[object]'
     $lineNo = 0
-    foreach ($line in [IO.File]::ReadAllLines($Path, (New-Object Text.UTF8Encoding($false)))) {
+    # Read the actual bytes once. Do not use BOM auto-detection (UTF-16 is
+    # not UTF-8) or the replacement fallback, which can silently alter secrets.
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $offset = 0
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $offset = 3 }
+    $strictUtf8 = New-Object Text.UTF8Encoding($false,$true)
+    # .NET Framework GetString counts chars before decoding. Its UTF-8
+    # count fallback can subtract the invalid sequence length twice.
+    # Decode directly into a worst-case buffer instead: GetChars uses the
+    # original byte pointer for its fallback index, relative to byteIndex.
+    $byteCount = $bytes.Length - $offset
+    $decoded = [char[]]::new($strictUtf8.GetMaxCharCount($byteCount))
+    try {
+        $written = $strictUtf8.GetChars($bytes,$offset,$byteCount,$decoded,0)
+        $text = [string]::new($decoded,0,$written)
+    }
+    catch {
+        $decodeError = $_.Exception
+        while ($decodeError -and $decodeError -isnot [Text.DecoderFallbackException]) { $decodeError = $decodeError.InnerException }
+        if (-not $decodeError) { throw }
+        $position = $offset + $decodeError.Index
+        throw "env.local.ps1 invalid UTF-8 encoding at byte offset $position (zero-based); expected UTF-8 with or without BOM. Input omitted."
+    }
+    foreach ($line in ($text -split '\r\n|\n|\r')) {
         $lineNo++
-        # 兼容由 codex-instruct.py / Windows PowerShell 写出的 UTF-8 BOM。
-        # BOM 只允许出现在文件首行开头，并作为编码标记剥离，不参与变量名解析。
-        $dataLine = if ($lineNo -eq 1) { $line.TrimStart([char]0xFEFF) } else { $line }
+        $dataLine = $line
         $trimmed = $dataLine.Trim()
         if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) { continue }
 

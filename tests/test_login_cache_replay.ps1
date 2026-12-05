@@ -17,7 +17,7 @@ if ($errors.Count) { throw 'Login source failed to parse.' }
 $definitions = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $true))
 $names = @('Invoke-JsonHttp','Test-AutoDirectHttpSuccess','Add-HttpNetworkTag',
     'Test-PermanentRefreshFailure','Test-TransientHttpBlock','Select-LoginJson','Get-ModelSlug','Get-StringProperty','Get-ObjectProperty')
-if (-not $BaselineCommit) { $names += 'Test-RefreshDeliveryUncertain' }
+if (-not $BaselineCommit) { $names += @('Test-RefreshDeliveryUncertain','Get-StructuredAuthErrorCode') }
 foreach ($name in $names) {
     $nodes = @($definitions | Where-Object { $_.Name -eq $name })
     if ($nodes.Count -ne 1) { throw ('Expected exactly one production function: ' + $name) }

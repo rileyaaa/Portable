@@ -49,7 +49,7 @@ try {
     $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
     $env:GITHUB_REF = 'refs/heads/main'
     $env:PUBLISH_AUTHORIZED = 'true'
-    $env:RELEASE_TAG = 'v0.172.0-portable.3'
+    $env:RELEASE_TAG = 'v0.172.0-portable.4'
     $env:APPROVED_SOURCE = ('c' * 40)
     $env:VERIFIED_SHA = $env:APPROVED_SOURCE
     $env:GITHUB_SHA = $env:APPROVED_SOURCE
@@ -62,9 +62,13 @@ try {
     $env:VERIFIED_DRAFT_ID = '123'
     foreach ($case in @(
         @{Key='GITHUB_REF'; Value='refs/heads/integrate/r3-clean'},
+        @{Key='GITHUB_REF'; Value='refs/heads/dev/portable-0.172.0-r4-final3'},
         @{Key='GITHUB_EVENT_NAME'; Value='push'},
         @{Key='PUBLISH_AUTHORIZED'; Value='false'},
-        @{Key='APPROVED_SOURCE'; Value=('d' * 40)}
+        @{Key='RELEASE_TAG'; Value='v0.172.0-portable.3'},
+        @{Key='APPROVED_SOURCE'; Value=('d' * 40)},
+        @{Key='GITHUB_SHA'; Value=('d' * 40)},
+        @{Key='GITHUB_REPOSITORY'; Value='synthetic/not-portable'}
     )) {
         $saved = [Environment]::GetEnvironmentVariable($case.Key, [EnvironmentVariableTarget]::Process)
         [Environment]::SetEnvironmentVariable($case.Key, $case.Value, [EnvironmentVariableTarget]::Process)
@@ -74,7 +78,7 @@ try {
         if (-not $rejected) { throw ('Publication authorization guard failed: ' + $case.Key) }
     }
     if ((& $guard) -ne 123) { throw 'Valid synthetic verified ID did not survive pure guard' }
-    Write-Output 'RELEASE_DRAFT_GUARD=PASS missing_invalid_id=4 unauthorized=4 valid_id=1 parse_both_steps=true network_requests=0'
+    Write-Output 'RELEASE_DRAFT_GUARD=PASS missing_invalid_id=4 unauthorized=8 valid_id=1 parse_both_steps=true network_requests=0'
 } finally {
     foreach ($key in $keys) { [Environment]::SetEnvironmentVariable($key, $before[$key], [EnvironmentVariableTarget]::Process) }
 }
@@ -92,7 +96,7 @@ function Test-LocalDraftIdReadback {
     $ErrorActionPreference = 'Stop'
     $releaseRepository = 'rileyaaa/Portable'
     $releasesUrl = "https://api.github.com/repos/$releaseRepository/releases"
-    $tag = 'v0.172.0-portable.3'
+    $tag = 'v0.172.0-portable.4'
     $verifiedSource = 'a' * 40
     $title = 'Synthetic draft only'
     # PowerShell variable names are case-insensitive: mock parameter $Body

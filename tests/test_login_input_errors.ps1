@@ -5,7 +5,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'login-json.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw 'Login source failed to parse.' }
-foreach ($name in @('New-ScanResult','Read-CredentialFile','Set-DeletedResult','Test-CredentialFile','Test-TransientHttpBlock','Test-DefinitiveAuthFailure')) {
+foreach ($name in @('New-ScanResult','Read-CredentialFile','Set-DeletedResult','Test-CredentialFile','Test-TransientHttpBlock','Test-DefinitiveAuthFailure','Get-StructuredAuthErrorCode','Get-StringProperty')) {
     $nodes = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) | Where-Object { $_.Name -eq $name })
     if ($nodes.Count -ne 1) { throw ('Expected one production function: ' + $name) }
     . ([scriptblock]::Create($nodes[0].Extent.Text))
@@ -24,6 +24,7 @@ function Get-CredentialEntriesForFile {
 function Convert-CredentialEntryToCredential {
     param($Entry)
     if ($null -eq $Entry -or $Entry.LoadError) { throw 'Synthetic unavailable input' }
+    $script:Credential | Add-Member -NotePropertyName Entry -NotePropertyValue $Entry -Force
     return $script:Credential
 }
 function Get-ObjectProperty {
@@ -70,9 +71,9 @@ foreach ($allow in @($true,$false)) {
 }
 Reset-SyntheticProbe
 $result=Test-CredentialFile -Path $path -ClientVersion 'synthetic'
-Assert-Equal 'INVALID_DELETED' $result.Status 'Parsed input with missing required access token retains existing policy'
-Assert-Equal 1 $script:Deletes 'Known-invalid input keeps its existing delete path'
-$passed++; Write-Output 'PASS successfully parsed missing-token policy is unchanged'
+Assert-Equal 'ERROR_KEPT' $result.Status 'Missing tokens are not permanent rejection'
+Assert-Equal 0 $script:Deletes 'Missing tokens must not delete source'
+$passed++; Write-Output 'PASS missing tokens retained'
 Reset-SyntheticProbe
 $script:Credential.AccessToken='synthetic-not-a-credential'
 $result=Test-CredentialFile -Path $path -ClientVersion 'synthetic'
@@ -83,9 +84,9 @@ $passed++; Write-Output 'PASS transport errors still retain input'
 Reset-SyntheticProbe
 $script:Credential.AccessToken='synthetic-not-a-credential'; $script:ModelsStatus=401
 $result=Test-CredentialFile -Path $path -ClientVersion 'synthetic'
-Assert-Equal 'INVALID_DELETED' $result.Status 'Definitive unauthorized with no refresh retains existing policy'
-Assert-Equal 1 $script:Deletes 'Known-invalid server result keeps existing delete path'
-$passed++; Write-Output 'PASS definitive unauthorized policy is unchanged'
+Assert-Equal 'ERROR_KEPT' $result.Status 'Ambiguous model unauthorized is retained'
+Assert-Equal 0 $script:Deletes 'Model unauthorized must not delete source'
+$passed++; Write-Output 'PASS ambiguous model 401 retained'
 Write-Output ($passed.ToString()+' offline login input-error cases passed; deletion and network are stubs only.')
 
 # Verify the actual model/usage request builders against BOTH production URL and

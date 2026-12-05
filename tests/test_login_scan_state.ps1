@@ -20,7 +20,7 @@ $names = @('Test-IsUnderDirectory','Test-IsPortableSingleLinkRegularFile','Conve
     'Save-CredentialFile','New-ScanResult','Get-ModelSlug','ConvertTo-ResultRecord','Get-RelativePathUnderRoot',
     'Test-IsInternalLoginJsonFile','Get-LoginCredentialFiles','Get-ScanFileState','Test-ScanCacheFileState',
     'Resolve-ScanCacheResultPaths','Read-ScanCache','Write-ScanCache','Invoke-ParallelCredentialChecks')
-if (-not $BaselineCommit) { $names += 'Get-ScanCacheFileState' }
+if (-not $BaselineCommit) { $names += @('Get-ScanCacheFileState','Get-LoginBytesSha256','Get-CredentialFileRevision') }
 foreach ($name in $names) {
     $nodes = @($definitions | Where-Object { $_.Name -eq $name })
     if ($nodes.Count -ne 1) { throw ('Expected exactly one production function: ' + $name) }
@@ -47,7 +47,8 @@ try {
     [void](New-Item -ItemType Directory -Path $LoginDir)
     [void](New-Item -ItemType Directory -Path $TmpDir)
     $ScanCachePath=Join-Path $LoginDir 'login_json_report.cache.json'
-    $ScanCacheVersion=4
+    $ScanCacheVersion=if ($BaselineCommit) { 4 } else { 5 }
+    $ScanErrorCacheSeconds=60
     $a=Join-Path $LoginDir 'a.json'
     $b=Join-Path $LoginDir 'b.json'
     Write-PortableNewUtf8File -Path $a -Text '{"synthetic":"initial-a"}'
@@ -59,6 +60,7 @@ try {
     foreach ($i in 0,1) {
         $obj=[pscustomobject]@{synthetic=('a' * (100+100*$i))}
         $cred=[pscustomobject]@{Json=$obj;RootJson=$obj}
+        if (-not $BaselineCommit) { $cred | Add-Member -NotePropertyName Entry -NotePropertyValue ([pscustomobject]@{FileRevision=(Get-CredentialFileRevision -Path $a)}) }
         Save-CredentialFile -Path $a -Credential $cred
         $r=New-ScanResult -Path $a
         $r.CredentialIndex=$i

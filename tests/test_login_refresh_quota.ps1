@@ -18,7 +18,7 @@ $names = @('Get-ObjectProperty','Get-StringProperty','Set-ObjectProperty','Conve
     'Convert-CredentialEntryToCredential','Refresh-Credential','Get-UsageSummary',
     'Test-NoQuotaResetStillPending','Test-PermanentRefreshFailure','Test-TransientHttpBlock',
     'ConvertFrom-Base64Url','Decode-JwtPayload','Get-JwtEmail','Get-JwtAuthField')
-if (-not $BaselineCommit) { $names += @('Set-RefreshedTokenProperty','Get-BlockedRateLimitReset') }
+if (-not $BaselineCommit) { $names += @('Set-RefreshedTokenProperty','Get-BlockedRateLimitReset','Get-StructuredAuthErrorCode') }
 foreach ($name in $names) {
     $nodes = @($definitions | Where-Object { $_.Name -eq $name })
     if ($nodes.Count -ne 1) { throw ('Expected exactly one production function: ' + $name) }
@@ -35,13 +35,14 @@ function Invoke-JsonHttp {
     $script:Requests++
     return $script:Response
 }
+function Get-CredentialFileRevision { param([string]$Path) return ('a'*64) }
 function Save-CredentialFile { param([string]$Path,$Credential) $script:Saves++ }
 function ConvertTo-SafeMessage { param([string]$Text) return 'Synthetic diagnostic' }
 function New-TestCredential {
     param([string]$Json,[string]$ParentJson='{}')
     $item = $Json | ConvertFrom-Json
     $parent = $ParentJson | ConvertFrom-Json
-    $entry = [pscustomobject]@{Json=$item;RootJson=$parent;Parent=$parent;LoadError=''}
+    $entry = [pscustomobject]@{Json=$item;RootJson=$parent;Parent=$parent;LoadError='';FileRevision=('a'*64)}
     return (Convert-CredentialEntryToCredential $entry)
 }
 function Test-Quota {

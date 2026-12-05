@@ -8,6 +8,7 @@ home/mode
 # Imported account credentials and generated reports
 login_json/*.json
 login_json/*.csv
+login_json/*.csv.partial
 login_json/**/*.json
 login_json/**/*.csv
 
