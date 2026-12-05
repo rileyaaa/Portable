@@ -1,0 +1,77 @@
+name: 一次性清理既有 Actions 历史
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/maintenance-clear-actions-history-once.yml]
+permissions:
+  actions: write
+concurrency:
+  group: portable-clear-approved-actions-history-once
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    if: github.repository == 'rileyaaa/Portable' && github.repository_id == '1426337408' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: 核对并清理已授权的历史跑次
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import itertools
+          import json
+          import os
+          import time
+          import urllib.request
+
+          prefix = "https://api.github.com/repos/rileyaaa/Portable/actions/runs"
+          approved = set([46611853150,46617164068,46627602813,46639591985,46642615375,46648222836,46789038976,46792077658,46795079763,46800733669,46801963982,46802895105,46831655203,46858006511,46863145391,46869611122,46875630118,46881746570,46888438578,46903148633,46908486131,46917363983,46921096882,46932563353,46934270532,47012390106,47013760018,47016980789,47020408146,47025747445,47034240691,47062877209,47064727634,47067181570,47069575286,47071265638,47077416687,47083858697,47090806889,47170622753,47176135758,47176677407,47182307372,47183358955,47244478538,47246182424,47246332387,47246724863,47246848776,47248878731,47253197562,47258944731,47258944803,47261080675,47261080680,47261873999,47261874047,47263052424,47263052497,47265648568,47265648654,47270702888,47270702901,47292051988,47292052235,47300858226,47300858354,47360725736,47360726086,47380163552,47501186775,47507489105,47514458437,47520902775,47524878311,47531555486])
+          current = int(os.environ["GITHUB_RUN_ID"])
+          if current in approved:
+              raise SystemExit("Unexpected cleanup run in historic approvals")
+
+          def request(path="", method="GET"):
+              req = urllib.request.Request(prefix + path, method=method, headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "Cache-Control": "no-cache",
+              })
+              return urllib.request.urlopen(req, timeout=30)
+
+          def inventory():
+              rows = {}
+              for page in itertools.count(1):
+                  with request(f"?per_page=100&page={page}") as res:
+                      data = json.load(res)["workflow_runs"]
+                  for row in data:
+                      rows[row["id"]] = row["status"]
+                  if len(data) < 100:
+                      return rows
+
+          before = inventory()
+          if set(before) - {current} != approved or any(before[x] != "completed" for x in approved):
+              raise SystemExit("Historic run inventory changed; no deletion performed")
+          deleted = 0
+          for ident in sorted(approved):
+              try:
+                  with request(f"/{ident}", "DELETE") as res:
+                      if res.status != 204:
+                          raise RuntimeError(f"Unexpected response {res.status}")
+              except Exception as exc:
+                  raise SystemExit(f"Stopped at {ident}; deleted={deleted}; {exc}") from exc
+              deleted += 1
+              time.sleep(1.05)
+
+          remaining = set(inventory()) & approved
+          for delay in (4, 8, 12, 16, 20):
+              if not remaining:
+                  break
+              time.sleep(delay)
+              remaining = set(inventory()) & approved
+          if remaining:
+              raise SystemExit(f"Deleted={deleted}; inventory still shows {sorted(remaining)}")
+          print(f"CLEANUP_PASS deleted={deleted} cleanup_run={current}")
+          PY
