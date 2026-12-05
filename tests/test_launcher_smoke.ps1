@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 # Real BAT -> launcher -> pinned native client, with synthetic API settings only.
-param([switch]$BatPreflightOnly)
+param([switch]$BatPreflightOnly, [switch]$ExecutionPolicyOnly)
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'This integration check requires Windows.' }
 $root = Split-Path -Parent $PSScriptRoot
@@ -78,6 +78,126 @@ function Invoke-OwnedSmokeProcess {
             $p.Dispose()
         }
     }
+}
+function Test-LauncherExecutionPolicy {
+    # Exercise the exact launcher functions in a separate Windows PowerShell
+    # process started with the shipped BAT's flags. Use the real env.ps1 bytes
+    # in an owned fixture; its empty codex.exe marker is never executed.
+    $probe = New-AutomationDirectory -Root $root -Path (Join-Path $owned 'WinPS policy probe')
+    foreach ($name in @('run-codex.ps1','env.ps1')) {
+        $source = Assert-AutomationPath -Root $root -Path (Join-Path $root $name)
+        $copy = Join-Path $probe $name
+        Copy-Item -LiteralPath $source -Destination $copy
+        if ((Get-FileHash -LiteralPath $copy).Hash -cne (Get-FileHash -LiteralPath $source).Hash) {
+            throw 'Policy probe source bytes differ from the launcher/configuration.'
+        }
+    }
+    [IO.File]::WriteAllBytes((Join-Path $probe 'codex.exe'), [byte[]]@())
+    $worker = Join-Path $probe 'policy-worker.ps1'
+    [IO.File]::WriteAllText($worker, @'
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSEdition -cne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5) {
+    throw 'Execution-policy probe requires Windows PowerShell 5.1.'
+}
+$policyName = 'PSExecutionPolicyPreference'
+$before = [Environment]::GetEnvironmentVariable($policyName, [EnvironmentVariableTarget]::Process)
+if ($before -cne 'Bypass' -or (Get-ExecutionPolicy -Scope Process) -ne 'Bypass') {
+    throw 'The original BAT process policy was not established.'
+}
+$scopes = (Get-ExecutionPolicy -List | ForEach-Object { "$($_.Scope)=$($_.ExecutionPolicy)" }) -join ';'
+$tokens = $null; $parseErrors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'run-codex.ps1'), [ref]$tokens, [ref]$parseErrors)
+if ($parseErrors.Count -ne 0) { throw 'Launcher AST parse failed.' }
+foreach ($name in @('Get-CodexTrustedWindowsRoot','Reset-CodexTrustedSystemEnvironment',
+        'Get-PortableFixedChildEnvironmentNames','Clear-UnconfiguredPortableEnvironment',
+        'Get-ConfiguredHeaderEnvironmentVariableNames','Set-ProcessEnvironmentValue',
+        'Set-CodexChildPortableEnvironment')) {
+    $nodes = @($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name}, $true))
+    if ($nodes.Count -ne 1) { throw ('Missing or duplicate production function: ' + $name) }
+    . ([scriptblock]::Create($nodes[0].Extent.Text))
+}
+if ($policyName -in @(Get-PortableFixedChildEnvironmentNames)) { throw 'Process policy entered the fixed child allowlist.' }
+$env:PORTABLE_TEST_UNRELATED_INHERITED = 'synthetic-unrelated'
+Clear-UnconfiguredPortableEnvironment
+if ([Environment]::GetEnvironmentVariable($policyName, [EnvironmentVariableTarget]::Process) -cne $before -or
+    (Get-ExecutionPolicy -Scope Process) -ne 'Bypass' -or
+    (Test-Path Env:PORTABLE_TEST_UNRELATED_INHERITED)) {
+    throw 'Launcher lost its existing process policy or retained unrelated inherited state.'
+}
+. (Join-Path $PSScriptRoot 'env.ps1')
+if ($env:CODEX_PORTABLE_PROFILE -cne 'strict' -or $env:CODEX_INSTALL_DIR -ne $PSScriptRoot -or
+    [Environment]::GetEnvironmentVariable($policyName, [EnvironmentVariableTarget]::Process) -cne $before -or
+    ((Get-ExecutionPolicy -List | ForEach-Object { "$($_.Scope)=$($_.ExecutionPolicy)" }) -join ';') -cne $scopes) {
+    throw 'Real env.ps1 failed to load without changing the existing policy scopes.'
+}
+$PortableWindowsRoot = Get-CodexTrustedWindowsRoot
+$PortablePsModules = Join-Path $PSHOME 'Modules'
+$env:PORTABLE_TEST_EXPLICIT_HEADER = 'synthetic-configured'
+foreach ($table in @('', '{ "X-Policy" = "psexecutionpolicypreference", "X-Test" = "PORTABLE_TEST_EXPLICIT_HEADER" }')) {
+    $env:CODEX_ENV_HTTP_HEADERS_TOML = $table
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = Join-Path $PortableWindowsRoot 'System32\cmd.exe'
+    $psi.WorkingDirectory = $PSScriptRoot
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    Set-CodexChildPortableEnvironment -ProcessStartInfo $psi
+    if ($psi.EnvironmentVariables.ContainsKey($policyName) -or
+        $psi.EnvironmentVariables.ContainsKey('PORTABLE_TEST_UNRELATED_INHERITED') -or
+        [Environment]::GetEnvironmentVariable($policyName, [EnvironmentVariableTarget]::Process) -cne $before) {
+        throw 'Codex child environment leaked launcher-only or unrelated state, or changed the parent policy.'
+    }
+    if ($table) {
+        if ($psi.EnvironmentVariables['PORTABLE_TEST_EXPLICIT_HEADER'] -cne 'synthetic-configured') {
+            throw 'Explicit ordinary header environment support regressed.'
+        }
+        # Exercise the actual environment dictionary in an owned native child,
+        # not a real Codex session, and do not print any environment values.
+        $psi.Arguments = '/d /c "if defined PSExecutionPolicyPreference exit /b 41 & if not defined PORTABLE_TEST_EXPLICIT_HEADER exit /b 42 & exit /b 0"'
+        $child = [Diagnostics.Process]::Start($psi)
+        try {
+            if (-not $child.WaitForExit(10000)) {
+                $child.Kill(); [void]$child.WaitForExit(10000)
+                throw 'Owned policy child timed out.'
+            }
+            if ($child.ExitCode -ne 0) { throw 'Owned native child received the wrong policy/header environment.' }
+        } finally { $child.Dispose() }
+    }
+}
+# Negative: remove the existing value only in this disposable worker, then
+# run the production cleanup with no value. Do not load another script or
+# set a replacement policy after making the Process scope absent.
+Remove-Item Env:PSExecutionPolicyPreference -ErrorAction Stop
+$env:PORTABLE_TEST_UNRELATED_INHERITED = 'synthetic-unrelated'
+Clear-UnconfiguredPortableEnvironment
+if ($null -ne [Environment]::GetEnvironmentVariable($policyName, [EnvironmentVariableTarget]::Process) -or
+    (Test-Path Env:PORTABLE_TEST_UNRELATED_INHERITED)) {
+    throw 'Absent process policy was injected or unrelated environment survived.'
+}
+Write-Output 'WINPS_LAUNCHER_POLICY=PASS retained=1 absent=1 real_env=1 unrelated_removed=2 child_policy_absent=2 native_child=1'
+'@, $utf8)
+    $start = New-Object Diagnostics.ProcessStartInfo
+    $start.FileName = $trustedEngine
+    $start.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $worker + '"'
+    $start.WorkingDirectory = $probe
+    $start.UseShellExecute = $false; $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true; $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = $utf8; $start.StandardErrorEncoding = $utf8
+    $start.EnvironmentVariables.Clear()
+    $win = [Environment]::GetFolderPath('Windows')
+    $start.EnvironmentVariables['SystemRoot'] = $win
+    $start.EnvironmentVariables['WINDIR'] = $win
+    $start.EnvironmentVariables['ComSpec'] = $trustedCmd
+    $start.EnvironmentVariables['PATH'] = $systemDir + ';' + (Split-Path -Parent $trustedEngine)
+    foreach ($key in @('HOME','USERPROFILE','APPDATA','LOCALAPPDATA','PROGRAMDATA','ALLUSERSPROFILE','PUBLIC','TEMP','TMP','TMPDIR')) {
+        $start.EnvironmentVariables[$key] = $probe
+    }
+    $start.EnvironmentVariables['PSModulePath'] = Join-Path (Split-Path -Parent $trustedEngine) 'Modules'
+    $start.EnvironmentVariables['PSModuleAnalysisCachePath'] = Join-Path $probe 'module-cache'
+    $start.EnvironmentVariables['POWERSHELL_TELEMETRY_OPTOUT'] = '1'
+    $output = Invoke-OwnedSmokeProcess -StartInfo $start
+    if ($output -notmatch '(?m)^WINPS_LAUNCHER_POLICY=PASS retained=1 absent=1 real_env=1 unrelated_removed=2 child_policy_absent=2 native_child=1\s*$') {
+        throw 'Owned WinPS policy proof missing.'
+    }
+    Write-Output $output.Trim()
 }
 function Test-TrustedSystemEngineLocation {
     # Read-only replay of the legacy predicates in the actual native context.
@@ -1063,6 +1183,8 @@ try {
         Write-Output 'R3_EARLY_BAT_PREFLIGHT=PASS'
         return
     }
+    Test-LauncherExecutionPolicy
+    if ($ExecutionPolicyOnly) { return }
     Test-SemicolonLaunchers
     $manifest = Get-Content -LiteralPath (Join-Path $root 'tool/runtime-manifest.json') -Raw | ConvertFrom-Json
     $relativeFiles = @('env.ps1','run-codex.ps1','tool/runtime-manifest.json','tool/portable-process.ps1',$entry,$maintenance)

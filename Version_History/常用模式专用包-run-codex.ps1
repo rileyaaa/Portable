@@ -1199,6 +1199,9 @@ function Get-PortableFixedChildEnvironmentNames {
 function Clear-UnconfiguredPortableEnvironment {
     $allowed = @(Get-PortableFixedChildEnvironmentNames)
     foreach ($entry in @(Get-ChildItem Env:)) {
+        # Windows PowerShell keeps its existing Process-scope execution policy
+        # in this variable. Preserve it in this engine only; do not set a policy.
+        if ($PSVersionTable.PSEdition -eq 'Desktop' -and $entry.Name -ieq 'PSExecutionPolicyPreference') { continue }
         if ($entry.Name -notin $allowed) {
             Remove-Item ("Env:" + $entry.Name) -ErrorAction Stop
         }
@@ -2104,6 +2107,9 @@ function Set-CodexChildPortableEnvironment {
     # present now is package/dynamic state. Arbitrary host variables are not inherited.
     Get-ChildItem Env: | Where-Object { $_.Name -match '^(?i:CODEX_|OPENAI_)' } | ForEach-Object { [void]$names.Add($_.Name) }
     foreach ($name in $names) {
+        # Never export the launcher-only process policy, even through a
+        # configured HTTP header environment-variable name.
+        if ($name -ieq 'PSExecutionPolicyPreference') { continue }
         # PS5.1 inserts its AllUsers paths when startup input contains PSHOME.
         # The running launcher can use its own shipped modules; a child must
         # select its own engine modules, not inherit the launcher's PSHOME.
