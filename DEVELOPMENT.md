@@ -2,15 +2,16 @@
 
 ## 正式发布索引
 
-### v0.172.0-portable.4
+### v0.172.0-portable.4（2026-12-06 重发）
 
-- [正式下载](https://github.com/rileyaaa/Portable/releases/tag/v0.172.0-portable.4)，源码 `3fd94eb502c708822e1970d7b277e9f6a6f1cf5f`，正式 Actions 运行编号 `47531555486`。
+- [正式下载](https://github.com/rileyaaa/Portable/releases/tag/v0.172.0-portable.4)，源码 `786c0402434137a72cdfff9409870521fbf23d1a`，正式 Actions 运行编号 `47632130137`；该成品替换同名旧版。
+- 新版验证了干净 Windows PowerShell 5.1 启动（含执行策略不向 Codex 子进程传递）、包内工具与配置隔离和清理保护，以及搬迁后的原生工具执行。
 
 | 附件 | ID | SHA-256 |
 | --- | ---: | --- |
-| `Codex-Portable-v0.172.0-portable.4-windows-x64.zip` | 837141979 | `00913411810df241edbe715749375e7e2d972bd0ac7a7ed75666ec9b6dc0aff7` |
-| `release-manifest.json` | 837142944 | `4f56f4457c56d145f2bb3010c0965b10a8f4e7742def9110400be8d4c001b8af` |
-| `SHA256SUMS` | 837142981 | `14afffeb55d4ac5d47d1f2d706fcd9723c342b2cc9746cbbe68ad2fe5db64919` |
+| `Codex-Portable-v0.172.0-portable.4-windows-x64.zip` | 840372789 | `43192b884dbfd8a808070bba18bf85d1c52a2819bd494a90ee55bc730ae172b3` |
+| `release-manifest.json` | 840373899 | `97c5a0bd4aa83e0c6f784d40350223a6148a876cdb8e83a73e016eae571d4f24` |
+| `SHA256SUMS` | 840373946 | `e548315596d4176e3f30df02e6fe37841c6fdd28ab001ace1e245e0a60d76e12` |
 
 ### v0.172.0-portable.3
 
@@ -22,7 +23,7 @@
 | `release-manifest.json` | 825599774 | `0fbbc3cd34cd7e353b95ee428435a877b3de8894d7fdc7b5ca2e8a72a7c9beed` |
 | `SHA256SUMS` | 825599814 | `ecad15f10164ace88893570650893423efdf2e78ea0cea0d3a2f56f250b78847` |
 
-`.4` 正式 Windows x64 验收已通过来源与 LFS、原生搬迁隔离、包内 TEMP、`-WhatIf` 输入不变、ZIP 9142 个成员与发布草稿按附件 ID 的回读校验；独立重打包的 ZIP 与清单一致。默认 PowerShell 7 模块隔离、原生 ADB、交互式 Node REPL 与真实账号不视为已验。
+`.4` 正式 Windows x64 验收已通过来源与 LFS、原生搬迁隔离、包内 TEMP、`-WhatIf` 输入不变、ZIP 9,143 个成员与发布草稿按附件 ID 的回读校验；独立重打包的 ZIP 与清单一致。默认 PowerShell 7 模块隔离、原生 ADB、交互式 Node REPL 与真实账号不视为已验。
 
 以下为历史开发记录，标题与结论保留当时状态，不代表当前发布状态。旧 Actions 日志和临时工件不作为长期下载入口；历史跑次清理后，相关链接可能失效，成品请使用上方 Release。
 

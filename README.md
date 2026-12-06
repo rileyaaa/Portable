@@ -8,7 +8,7 @@
 
 ## 正式发行与下载
 
-- **最新版 [v0.172.0-portable.4](https://github.com/rileyaaa/Portable/releases/tag/v0.172.0-portable.4)**：Windows x64，修复缓存清理范围、凭证刷新与保留、扫描报表原子写入，以及 UTF-8 配置校验。ZIP SHA-256：`00913411810df241edbe715749375e7e2d972bd0ac7a7ed75666ec9b6dc0aff7`。
+- **最新版 [v0.172.0-portable.4](https://github.com/rileyaaa/Portable/releases/tag/v0.172.0-portable.4)**：Windows x64，2026-12-06 重发：修复干净 Windows 的 PowerShell 5.1 启动与桌面子脚本加载，运行策略不传给 Codex 子进程；同时修复缓存误删、凭证保留、TOML 与包内工具路径。ZIP SHA-256：`43192b884dbfd8a808070bba18bf85d1c52a2819bd494a90ee55bc730ae172b3`。
 - **前版 [v0.172.0-portable.3](https://github.com/rileyaaa/Portable/releases/tag/v0.172.0-portable.3)**：Windows x64，随包提供 Node.js 26.14.0、npm 11.21.3、独立 rg 16.0.0；Codex 自带 rg 15.2.0。ZIP SHA-256：`3fd804feecc7ad92f1d9053f04458793b8b54a536aa3e85bd3a08f6690e7d25c`。
 
 两个版本均已正式发布。请从对应 Release 下载发行 ZIP 与同版 `SHA256SUMS`，不要把 GitHub 的 Source code ZIP 当作安装包。默认 PowerShell 7 模块隔离尚未完全确认，原生 ADB、交互式 Node REPL 和真实账号未实测。固定来源与三附件摘要见 [维护记录](DEVELOPMENT.md#正式发布索引)。
