@@ -81,13 +81,28 @@ function Get-PortableAndroidBuildToolsPath {
 
 $Root = Find-ApkLabRoot
 $env:CODEX_INSTALL_DIR = $Root
-$env:JAVA_HOME = Resolve-PortablePath (Join-Path $Root 'tool\android\jdk')
-$env:ANDROID_HOME = Resolve-PortablePath (Join-Path $Root 'tool\android\sdk')
+$SdkRoot = Resolve-PortablePath (Join-Path $Root 'tool\android\sdk')
+$JdkRoot = Resolve-PortablePath (Join-Path $Root 'tool\android\jdk')
+$SdkPresent = Test-Path -LiteralPath (Resolve-PortablePath (Join-Path $SdkRoot 'cmdline-tools\latest\bin\sdkmanager.bat')) -PathType Leaf -ErrorAction Stop
+if (-not $SdkPresent) {
+    $buildTools = Resolve-PortablePath (Join-Path $SdkRoot 'build-tools')
+    if (Test-Path -LiteralPath $buildTools -PathType Container -ErrorAction Stop) {
+        $SdkPresent = @(Get-ChildItem -LiteralPath $buildTools -Directory -ErrorAction Stop | Where-Object {
+            Test-Path -LiteralPath (Resolve-PortablePath (Join-Path $_.FullName 'aapt2.exe')) -PathType Leaf -ErrorAction Stop
+        }).Count -gt 0
+    }
+}
+if ($SdkPresent) { $env:ANDROID_HOME = $SdkRoot; $env:ANDROID_SDK_ROOT = $SdkRoot }
+else { Remove-Item Env:ANDROID_HOME,Env:ANDROID_SDK_ROOT -ErrorAction SilentlyContinue }
+$JdkPresent = (Test-Path -LiteralPath (Resolve-PortablePath (Join-Path $JdkRoot 'bin\java.exe')) -PathType Leaf -ErrorAction Stop) -and
+              (Test-Path -LiteralPath (Resolve-PortablePath (Join-Path $JdkRoot 'bin\javac.exe')) -PathType Leaf -ErrorAction Stop)
+if ($JdkPresent) { $env:JAVA_HOME = $JdkRoot }
+else { Remove-Item Env:JAVA_HOME -ErrorAction SilentlyContinue }
 $env:APKTOOL_FRAMEWORK_DIR = Resolve-PortablePath (Join-Path $Root 'cache\android\apktool-framework')
 $env:FRIDA_CACHE_DIR = Resolve-PortablePath (Join-Path $Root 'cache\android\frida')
 $env:MITMPROXY_HOME = Resolve-PortablePath (Join-Path $Root 'cache\android\mitmproxy')
 $env:APPIUM_HOME = Resolve-PortablePath (Join-Path $Root 'cache\android\appium')
-$AndroidBuildToolsPath = Get-PortableAndroidBuildToolsPath -SdkRoot $env:ANDROID_HOME
+$AndroidBuildToolsPath = Get-PortableAndroidBuildToolsPath -SdkRoot $SdkRoot
 
 $portableParts = @(
     (Resolve-PortablePath (Join-Path $Root 'tool\android\jdk\bin')),
@@ -121,7 +136,7 @@ $checks = @(
     @{name='java';    cmd='java';        required=$true;  portable=(Join-Path $Root 'tool\android\jdk')},
     @{name='jadx';    cmd='jadx';        required=$true;  portable=(Join-Path $Root 'tool\android\jadx')},
     @{name='apktool'; cmd='apktool';     required=$false; portable=(Join-Path $Root 'tool\android\apktool')},
-    @{name='adb';     cmd='adb';         required=$false; portable=(Join-Path $Root 'tool\android\sdk\platform-tools')},
+    @{name='adb';     cmd='adb';         required=$false; portable=(Join-Path $Root 'tool\android\platform-tools')},
     @{name='dex2jar';  cmd='d2j-dex2jar'; required=$false; portable=(Join-Path $Root 'tool\android\dex2jar')},
     @{name='aapt';     cmd='aapt';       required=$false; portable=$AndroidBuildToolsPath},
     @{name='aapt2';    cmd='aapt2';      required=$false; portable=$AndroidBuildToolsPath},
@@ -134,7 +149,13 @@ $checks = @(
     @{name='maestro';  cmd='maestro';     required=$false; portable=(Join-Path $Root 'tool\android\maestro\bin')}
 )
 $result = foreach ($c in $checks) {
-    $cmd = Get-Command $c.cmd -ErrorAction SilentlyContinue
+    $cmd = Get-Command $c.cmd -CommandType Application -ErrorAction SilentlyContinue
+    if ($c.name -eq 'adb') {
+        # The bundled executable has no reviewed native launch path. Report
+        # its presence and guard separately; never offer it as a ready command.
+        $cmd = $null
+    }
+    if ($c.name -eq 'java' -and -not $JdkPresent) { $cmd = $null }
     if ($cmd) {
         try {
             $resolved = Resolve-PortablePath $cmd.Source
@@ -143,7 +164,15 @@ $result = foreach ($c in $checks) {
             $cmd = $null
         }
     }
-    [pscustomobject]@{ name=$c.name; found=[bool]$cmd; command=if($cmd){$cmd.FullName}else{$null}; required=$c.required; portablePath=$c.portable }
+    $row = [ordered]@{ name=$c.name; found=[bool]$cmd; command=if($cmd){$cmd.FullName}else{$null}; required=$c.required; portablePath=$c.portable }
+    if ($c.name -eq 'adb') {
+        $native = Resolve-PortablePath (Join-Path $Root 'tool\android\platform-tools\adb.exe')
+        $guard = Resolve-PortablePath (Join-Path $Root 'tool\portable-adb.py')
+        $row['bundled'] = (Test-Path -LiteralPath $native -PathType Leaf -ErrorAction Stop) -and (Test-Path -LiteralPath $guard -PathType Leaf -ErrorAction Stop)
+        $row['guardCheck'] = $guard
+        $row['native'] = 'NOT_RUN'
+    }
+    [pscustomobject]$row
 }
 $result | ConvertTo-Json -Depth 4
 $missingRequired = @($result | Where-Object { $_.required -and -not $_.found })

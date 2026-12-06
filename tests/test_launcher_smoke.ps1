@@ -318,6 +318,7 @@ function Test-BatPreflightHardening {
     })
     $cases = @(
         @{Name=$entry; Script='run-codex.ps1'; Args='--version'; Login=$false},
+        @{Name=$maintenance; Script='run-codex.ps1'; Args='--version'; Login=$false},
         @{Name='检查隔离.bat'; Script='检查隔离.ps1'; Args='-PromptHostScan'; Login=$false},
         @{Name='检查login_json.bat'; Script='login-json.ps1'; Args='-NoProxyPrompt -Sequential'; Login=$true},
         @{Name='清理缓存.bat'; Script='清理缓存.ps1'; Args='-WhatIf'; Login=$false}
@@ -406,7 +407,7 @@ exit 0
         if ($output -notmatch 'FIRST_WINPS_ENV_OK' -or $output -match 'BAT_ENV_OK') { throw ('Negative child status or first-engine environment proof failed: ' + $case.Name) }
         Write-Output ('PASS BAT ampersand path, inherited ERRORLEVEL/profiling, negative preflight: ' + $case.Name)
     }
-    Write-Output "R3_FINAL_BAT_HARDENING=PASS entries=4 negative_exit=4 first_winps_env=4 login_argument=1 interactive=6 prompt_observed=6 empty_default=1 invalid_input=3 stdin=$transport"
+    Write-Output "R3_FINAL_BAT_HARDENING=PASS entries=5 negative_exit=5 first_winps_env=5 login_argument=1 interactive=6 prompt_observed=6 empty_default=1 invalid_input=3 stdin=$transport"
 }
 
 function Test-CleanupPlanFailure([string]$PackageRoot, [string]$Sentinel) {
@@ -448,6 +449,100 @@ function Test-CleanupPlanFailure([string]$PackageRoot, [string]$Sentinel) {
     $null = Invoke-OwnedSmokeProcess -StartInfo $start
     if ([IO.Directory]::Exists($blocked) -or [IO.File]::Exists($Sentinel)) { throw 'Normal cleanup did not remove owned test residue' }
     Write-Output 'R3_CLEANUP_PLAN=PASS access_denied_preview=1 access_denied_execute=1 empty_plan_exit1=2 normal_cleanup_exit0=1'
+}
+
+function Test-R4RepackExecutionPolicy {
+    # Use shipped BAT bytes and the actual launcher functions/config, but no
+    # credentials, native Codex session, or changes to machine/user policies.
+    foreach ($bat in @($entry,$maintenance)) {
+        $probe = New-AutomationDirectory -Root $root -Path (Join-Path $owned ('policy-' + [Guid]::NewGuid().ToString('N')))
+        Copy-Item -LiteralPath (Join-Path $root $bat) -Destination (Join-Path $probe $bat)
+        Copy-Item -LiteralPath (Join-Path $root 'env.ps1') -Destination (Join-Path $probe 'env.ps1')
+        Copy-Item -LiteralPath (Join-Path $root 'run-codex.ps1') -Destination (Join-Path $probe 'production-launcher.ps1')
+        [IO.File]::WriteAllText((Join-Path $probe 'codex.exe'),'owned marker; never executed',$utf8)
+        [IO.File]::WriteAllText((Join-Path $probe 'run-codex.ps1'),@'
+$ErrorActionPreference = 'Stop'
+$Root = $PSScriptRoot
+$policy = 'PSExecutionPolicyPreference'
+if ($env:PSExecutionPolicyPreference -cne 'Bypass' -or (Get-ExecutionPolicy -Scope Process) -ne 'Bypass') { throw 'Actual BAT did not establish process policy.' }
+$policyScopes = (Get-ExecutionPolicy -List | ForEach-Object { "$($_.Scope)=$($_.ExecutionPolicy)" }) -join ';'
+$tokens=$null; $errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $Root 'production-launcher.ps1'),[ref]$tokens,[ref]$errors)
+if ($errors.Count) { throw 'Actual launcher parse failed.' }
+foreach ($name in @('Get-CodexTrustedWindowsRoot','Reset-CodexTrustedSystemEnvironment','Get-PortableFixedChildEnvironmentNames','Clear-UnconfiguredPortableEnvironment','Get-ConfiguredHeaderEnvironmentVariableNames','Set-ProcessEnvironmentValue','Set-CodexChildPortableEnvironment')) {
+    $defs=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
+    if ($defs.Count -ne 1) { throw 'Missing production function.' }
+    . ([scriptblock]::Create($defs[0].Extent.Text))
+}
+# The modeled client with no other scopes is Restricted if Process is
+# absent; do not change the real runner's configured policies to force it.
+function Model-ClientFallback { if ($env:PSExecutionPolicyPreference) { return $env:PSExecutionPolicyPreference }; return 'Restricted' }
+$originalPolicy = $env:PSExecutionPolicyPreference
+try {
+    Remove-Item Env:PSExecutionPolicyPreference
+    if ((Model-ClientFallback) -cne 'Restricted') { throw 'Negative client fallback did not reproduce.' }
+    $actualFallback = Get-ExecutionPolicy
+} finally { $env:PSExecutionPolicyPreference = $originalPolicy }
+Clear-UnconfiguredPortableEnvironment
+if ((Model-ClientFallback) -cne 'Bypass' -or (Get-ExecutionPolicy -Scope Process) -ne 'Bypass') { throw 'Launcher lost its actual process policy.' }
+. (Join-Path $Root 'env.ps1')
+if ($env:CODEX_PORTABLE_PROFILE -cne 'strict' -or $env:CODEX_INSTALL_DIR -ine $Root) { throw 'Actual env.ps1 was not loaded.' }
+$PortableWindowsRoot = Get-CodexTrustedWindowsRoot
+$PortablePsModules = Join-Path $PSHOME 'Modules'
+$env:CODEX_ENV_HTTP_HEADERS_TOML = '{ "X-Policy" = "psexecutionpolicypreference" }'
+$psi = New-Object Diagnostics.ProcessStartInfo
+$psi.FileName = Join-Path $PortableWindowsRoot 'System32\cmd.exe'
+$psi.Arguments = '/d /c "if defined PSExecutionPolicyPreference (exit /b 41) else (exit /b 0)"'
+$psi.WorkingDirectory=$Root; $psi.UseShellExecute=$false; $psi.CreateNoWindow=$true
+Set-CodexChildPortableEnvironment -ProcessStartInfo $psi
+if ($psi.EnvironmentVariables.ContainsKey($policy)) { throw 'Codex child environment includes Process policy.' }
+$child=[Diagnostics.Process]::Start($psi)
+try { if (-not $child.WaitForExit(10000)) { $child.Kill(); throw 'Owned native check timeout.' }; if ($child.ExitCode -ne 0) { throw 'Native child received policy.' } } finally { $child.Dispose() }
+if (((Get-ExecutionPolicy -List | ForEach-Object { "$($_.Scope)=$($_.ExecutionPolicy)" }) -join ';') -cne $policyScopes) { throw 'Policy scopes changed.' }
+Write-Output ('R4_REPACK_POLICY=PASS actual_bat=1 real_env=1 native_child=1 model_without_process=Restricted actual_without_process='+$actualFallback)
+'@,$utf8)
+        $start=New-OwnedCmdSmokeStartInfo
+        $start.Arguments='/d /s /c ""'+(Join-Path $probe $bat)+'" --version"'
+        $output=Invoke-OwnedSmokeProcess -StartInfo $start
+        if ($output -notmatch 'R4_REPACK_POLICY=PASS actual_bat=1 real_env=1 native_child=1 model_without_process=Restricted') { throw 'Actual BAT policy evidence missing.' }
+        Write-Output $output.Trim()
+    }
+}
+
+function Test-R4RepackLogoutHelp([string]$PackageRoot) {
+    # A synthetic profile, never a real login, through both actual BAT entries.
+    $fixtureHome = Join-Path $PackageRoot 'home'
+    [void](New-AutomationDirectory -Root $PackageRoot -Path $fixtureHome)
+    $paths = @('auth.json','auth-account-json.json','auth-browser.json','mode','config.toml','portable-extensions.toml')
+    $saved = @{}
+    foreach ($leaf in $paths) {
+        $path = Join-Path $fixtureHome $leaf
+        $saved[$leaf] = if ([IO.File]::Exists($path)) { [IO.File]::ReadAllBytes($path) } else { $null }
+        [IO.File]::WriteAllText($path,('synthetic help state '+$leaf),$utf8)
+    }
+    try {
+        foreach ($bat in @($entry,$maintenance)) {
+            foreach ($command in @('--portable-auth browser logout --help','--portable-auth account_json logout -h','help logout')) {
+                $psi = New-OwnedCmdSmokeStartInfo
+                $psi.Arguments = '/d /s /c ""' + (Join-Path $PackageRoot $bat) + '" ' + $command + '"'
+                $result = Invoke-OwnedSmokeProcess -StartInfo $psi
+                if ($result -notmatch 'Usage: Codex launcher') { throw 'Logout help did not use read-only entry.' }
+                foreach ($leaf in $paths) {
+                    if ([IO.File]::ReadAllText((Join-Path $fixtureHome $leaf)) -cne ('synthetic help state '+$leaf)) { throw 'Logout help altered persistent state.' }
+                }
+                foreach ($leaf in @('logout-browser.block','logout-account_json.block','auth-transition.block')) {
+                    if ([IO.File]::Exists((Join-Path $fixtureHome $leaf))) { throw 'Logout help wrote a transition marker.' }
+                }
+            }
+        }
+    } finally {
+        foreach ($leaf in $paths) {
+            $path=Join-Path $fixtureHome $leaf
+            if ($null -eq $saved[$leaf]) { [IO.File]::Delete($path) }
+            else { [IO.File]::WriteAllBytes($path,[byte[]]$saved[$leaf]) }
+        }
+    }
+    Write-Output 'R4_REPACK_LOGOUT_HELP=PASS actual_bat=6 persistent_bytes=unchanged'
 }
 
 function Test-AuthSnapshotExitPrecedence([string]$PackageRoot) {
@@ -504,6 +599,13 @@ function Test-AuthSnapshotExitPrecedence([string]$PackageRoot) {
                 throw 'Actual unlocked atomic snapshot failed'
             }
         }
+        # Existing source must be readable as well as the destination writable.
+        $handle = [IO.File]::Open($ActiveAuthPath,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+        try {
+            $script:PortableLifecycleCleanupSucceeded = $true
+            $output = Save-PortableLifecycleAuthSnapshots -AccountJson $true -Browser $false -ActivePath $ActiveAuthPath -AccountPath $AccountJsonAuthPath -BrowserPath $BrowserAuthPath *>&1 | Out-String
+            if ($script:PortableLifecycleCleanupSucceeded -or $output -notmatch 'Credential snapshot cleanup failed') { throw 'Unreadable source was reported as success.' }
+        } finally { $handle.Dispose() }
         function Copy-CodexAuthAtomic { param($Source,$Destination) throw 'SYNTHETIC_PRIVATE_AUTH_SENTINEL' }
         foreach ($code in @(0,7)) {
             $script:PortableLifecycleExitCode = $code
@@ -1060,18 +1162,26 @@ function Test-SemicolonLaunchers {
 try {
     if ($BatPreflightOnly) {
         Test-BatPreflightHardening
+        Test-R4RepackExecutionPolicy
         Write-Output 'R3_EARLY_BAT_PREFLIGHT=PASS'
         return
     }
     Test-SemicolonLaunchers
     $manifest = Get-Content -LiteralPath (Join-Path $root 'tool/runtime-manifest.json') -Raw | ConvertFrom-Json
-    $relativeFiles = @('env.ps1','run-codex.ps1','tool/runtime-manifest.json','tool/portable-process.ps1',$entry,$maintenance)
+    $relativeFiles = @('env.ps1','run-codex.ps1','tool/runtime-manifest.json','tool/portable-process.ps1','tool/portable-extension-toml.py',$entry,$maintenance)
     $relativeFiles += @($manifest.files.PSObject.Properties | ForEach-Object { $_.Name })
     foreach ($relative in $relativeFiles) {
         $source = Assert-AutomationPath -Root $root -Path (Join-Path $root $relative)
         $destination = Join-Path $fixture $relative
         [void](New-AutomationDirectory -Root $root -Path (Split-Path -Parent $destination))
         Copy-Item -LiteralPath $source -Destination $destination
+    }
+    # The real strict TOML parser uses the embedded interpreter. Copy only
+    # the runtime's top-level files, not arbitrary installed site packages.
+    $fixturePy = New-AutomationDirectory -Root $root -Path (Join-Path $fixture 'tool/python')
+    foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $root 'tool/python') -File -Force -ErrorAction Stop)) {
+        [void](Assert-AutomationPath -Root $root -Path $file.FullName)
+        Copy-Item -LiteralPath $file.FullName -Destination $fixturePy
     }
     [void](New-AutomationDirectory -Root $root -Path (Join-Path $fixture 'codex-resources'))
     [IO.File]::WriteAllText((Join-Path $fixture 'env.local.ps1'), @'
@@ -1119,6 +1229,8 @@ print('PASS full launcher generated configuration: ' + mode)
 '@, $utf8)
     Test-LauncherSessionCleanup -PackageRoot $fixture
     Test-AuthSnapshotExitPrecedence -PackageRoot $fixture
+    # Regression: native help must not alter any existing persistent auth/config.
+    Test-R4RepackLogoutHelp -PackageRoot $fixture
     $engineProbe = Test-TrustedSystemEngineLocation
     Write-Output $engineProbe
     # The framework Directory.Move calls Win32 MoveFile. Use that same

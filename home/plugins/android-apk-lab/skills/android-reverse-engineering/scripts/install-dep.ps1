@@ -59,7 +59,7 @@ $targets = @{
   fernflower = @{ Dir='tool\android\vineflower'; Url='https://github.com/Vineflower/vineflower/releases'; Note='Place vineflower.jar here.' }
   dex2jar = @{ Dir='tool\android\dex2jar'; Url='https://github.com/pxb1988/dex2jar/releases'; Note='Extract dex-tools ZIP here.' }
   apktool = @{ Dir='tool\android\apktool'; Url='https://apktool.org/docs/install/'; Note='Place apktool.jar and wrapper here; set APKTOOL_FRAMEWORK_DIR to cache\android\apktool-framework.' }
-  adb = @{ Dir='tool\android\sdk\platform-tools'; Url='https://developer.android.com/tools/releases/platform-tools'; Note='Extract platform-tools here.' }
+  adb = @{ Dir='tool\android\platform-tools'; Url='https://developer.android.com/tools/releases/platform-tools'; Note='The package already ships guarded adb; this directory is platform-tools only, not a complete SDK.' }
 }
 if (-not $Dep -or $Dep -in @('-h','--help')) {
   'Portable APK Lab dependency layout:'
@@ -69,6 +69,14 @@ if (-not $Dep -or $Dep -in @('-h','--help')) {
 if (-not $targets.ContainsKey($Dep)) { throw "Unknown dependency: $Dep" }
 $t=$targets[$Dep]
 $dir=UnderRoot (Join-Path $Root $t.Dir)
+if ($Dep -eq 'adb') {
+    $guard = UnderRoot (Join-Path $Root 'tool\portable-adb.py')
+    $native = UnderRoot (Join-Path $dir 'adb.exe')
+    if ((Test-Path -LiteralPath $guard -PathType Leaf -ErrorAction Stop) -and (Test-Path -LiteralPath $native -PathType Leaf -ErrorAction Stop)) {
+        [pscustomobject]@{dependency=$Dep; installDir=$dir; guardCheck=$guard; native='NOT_RUN'; alreadyBundled=$true; portableRoot=$Root; note='Bundled ADB; native execution not validated; not a complete SDK.'} | ConvertTo-Json -Depth 4
+        exit 0
+    }
+}
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 [pscustomobject]@{ dependency=$Dep; installDir=$dir; download=$t.Url; note=$t.Note; portableRoot=$Root } | ConvertTo-Json -Depth 4
 exit 0

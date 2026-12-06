@@ -165,14 +165,24 @@ def _atomic_write_cmd(path: Path, content: bytes) -> bool:
             pass
 
 
-def render_cmd(canonical: str) -> bytes:
+def render_cmd(canonical: str, *, legacy: bool = False) -> bytes:
     canonical = _safe_command_name(canonical)
-    return (
+    original = (
         "@echo off\r\nsetlocal DisableDelayedExpansion\r\n"
         + 'rem R19 preflight: executable and code file are independently checked.\r\nset "_CODEX_BOOTSTRAP_ROOT=%~dp0..\\.."\r\nset "_CODEX_BOOTSTRAP_ENTRYDIR=%~dp0."\r\nset "_CODEX_BOOTSTRAP_CODE1=%~dp0..\\python\\python.exe"\r\nset "_CODEX_BOOTSTRAP_CODE2=%~dp0portable-python-cli.py"\r\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference=\'Stop\'; try { function Check([string]$p,[bool]$file) { $p=[IO.Path]::GetFullPath($p); if($p -notmatch \'^[A-Za-z]:\\\\\' -or $p.Substring(2).Contains(\':\')){throw \'path\'}; $leaf=$true; $c=$p; while($c){$i=Get-Item -LiteralPath $c -Force -ErrorAction Stop; if(($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw \'reparse\'}; if($leaf -and $file){if($i.PSIsContainer -or $null -eq $i.PSObject.Properties[\'LinkType\'] -or [string]$i.LinkType -eq \'HardLink\' -or ([string]$i.Mode).Contains(\'l\')){throw \'file\'}}elseif(-not $i.PSIsContainer){throw \'parent\'}; $leaf=$false; $c=[IO.Path]::GetDirectoryName($c.TrimEnd(\'\\\'))}; return $p }; $r=Check $env:_CODEX_BOOTSTRAP_ROOT $false; $r=$r.TrimEnd(\'\\\'); $e=Check $env:_CODEX_BOOTSTRAP_ENTRYDIR $false; $cwd=Check ([Environment]::CurrentDirectory) $false; if(-not ($cwd.Equals($r,[StringComparison]::OrdinalIgnoreCase) -or $cwd.StartsWith($r+\'\\\',[StringComparison]::OrdinalIgnoreCase))){throw \'cwd\'}; foreach($raw in @($env:_CODEX_BOOTSTRAP_CODE1,$env:_CODEX_BOOTSTRAP_CODE2)){if($raw){$p=Check $raw $true; if(-not $p.StartsWith($r+\'\\\',[StringComparison]::OrdinalIgnoreCase)){throw \'boundary\'}}}; exit 0 } catch { [Console]::Error.WriteLine(\'Safety stop: unsafe package/code/cwd; target NOT EXECUTED.\'); exit 3 }"\r\nif errorlevel 1 exit /b 3\r\n'
         + f'"%~dp0..\\python\\python.exe" -E -s -B "%~dp0portable-python-cli.py" "{canonical}" %*\r\n'
         + "exit /b %errorlevel%\r\n"
     ).encode("ascii")
+    if legacy:
+        return original
+    prefix = (b'set "ERRORLEVEL="\r\n'
+              b'set "POWERSHELL_TELEMETRY_OPTOUT=1"\r\n'
+              b'set "PSModuleAnalysisCachePath=NUL"\r\n'
+              b'set "PIP_CONFIG_FILE=nul"\r\n')
+    updated = original.replace(b'setlocal DisableDelayedExpansion\r\n', b'setlocal DisableDelayedExpansion\r\n' + prefix, 1)
+    updated = updated.replace(b'if errorlevel 1 exit /b 3', b'if not "%ERRORLEVEL%"=="0" exit /b 3\r\nendlocal', 1)
+    updated = updated.replace(b'set "_CODEX_BOOTSTRAP_CODE2=%~dp0portable-python-cli.py"\r\n', b'set "_CODEX_BOOTSTRAP_CODE2=%~dp0portable-python-cli.py"\r\nrem Isolate the WinPS bootstrap even when invoked outside the launcher.\r\nsetlocal DisableDelayedExpansion\r\nset "CODEX_REPARSE_TARGET=%~dp0."\r\ncall :RejectReparse\r\nif errorlevel 1 exit /b 3\r\nfor %%A in ("%~dp0..\\..\\tmp") do set "_PYCLI_TMP=%%~fA"\r\nif not exist "%_PYCLI_TMP%" mkdir "%_PYCLI_TMP%" || exit /b 3\r\nset "CODEX_REPARSE_TARGET=%_PYCLI_TMP%"\r\ncall :RejectReparse\r\nif errorlevel 1 exit /b 3\r\nfor %%A in ("%_PYCLI_TMP%") do set "_PYCLI_ATTR=%%~aA"\r\nif /i not "%_PYCLI_ATTR:~0,1%"=="d" exit /b 3\r\nset "HOME=%_PYCLI_TMP%"\r\nset "USERPROFILE=%_PYCLI_TMP%"\r\nset "APPDATA=%_PYCLI_TMP%"\r\nset "LOCALAPPDATA=%_PYCLI_TMP%"\r\nset "PROGRAMDATA=%_PYCLI_TMP%"\r\nset "ALLUSERSPROFILE=%_PYCLI_TMP%"\r\nset "TEMP=%_PYCLI_TMP%"\r\nset "TMP=%_PYCLI_TMP%"\r\nset "TMPDIR=%_PYCLI_TMP%"\r\nfor %%A in ("%_PYCLI_TMP%") do set "HOMEDRIVE=%%~dA"\r\nset "HOMEPATH=%_PYCLI_TMP:~2%"\r\nset "PSModulePath=%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\Modules"\r\n', 1)
+    return updated + b':RejectReparse\r\nsetlocal DisableDelayedExpansion\r\nrem Check the target and every ancestor before any package directory is created.\r\nset "CODEX_REPARSE_CURSOR="\r\nfor %%A in ("%CODEX_REPARSE_TARGET%") do set "CODEX_REPARSE_CURSOR=%%~fA"\r\nif not defined CODEX_REPARSE_CURSOR goto RejectReparseUnsafe\r\nset "CODEX_REPARSE_LEAF=1"\r\n:RejectReparseNext\r\nset "CODEX_REPARSE_ATTR="\r\nfor %%A in ("%CODEX_REPARSE_CURSOR%") do set "CODEX_REPARSE_ATTR=%%~aA"\r\nif not defined CODEX_REPARSE_ATTR goto RejectReparseUnsafe\r\nif /i not "%CODEX_REPARSE_ATTR:l=%"=="%CODEX_REPARSE_ATTR%" goto RejectReparseUnsafe\r\nif /i not "%CODEX_REPARSE_ATTR:~0,1%"=="d" if not "%CODEX_REPARSE_ATTR:~0,1%"=="-" goto RejectReparseUnsafe\r\nif not defined CODEX_REPARSE_LEAF if /i not "%CODEX_REPARSE_ATTR:~0,1%"=="d" goto RejectReparseUnsafe\r\nset "CODEX_REPARSE_PARENT="\r\nfor %%A in ("%CODEX_REPARSE_CURSOR%") do for %%B in ("%%~dpA.") do set "CODEX_REPARSE_PARENT=%%~fB"\r\nif not defined CODEX_REPARSE_PARENT goto RejectReparseUnsafe\r\nif /i "%CODEX_REPARSE_PARENT%"=="%CODEX_REPARSE_CURSOR%" goto RejectReparseSafe\r\nset "CODEX_REPARSE_CURSOR=%CODEX_REPARSE_PARENT%"\r\nset "CODEX_REPARSE_LEAF="\r\ngoto RejectReparseNext\r\n:RejectReparseUnsafe\r\nendlocal\r\nexit /b 1\r\n:RejectReparseSafe\r\nendlocal\r\nexit /b 0\r\n'
 
 
 def _is_owned_generated_cmd(path: Path, content: bytes) -> bool:
@@ -185,7 +195,8 @@ def _is_owned_generated_cmd(path: Path, content: bytes) -> bool:
     candidates = [canonical]
     if re.fullmatch(r"pip\d+(?:\.\d+)?", canonical):
         candidates.append("pip")
-    return any(content == render_cmd(name) for name in candidates)
+    return any(content == render_cmd(name, legacy=legacy)
+               for name in candidates for legacy in (False, True))
 
 
 def main() -> int:

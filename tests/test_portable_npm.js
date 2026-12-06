@@ -57,6 +57,15 @@ function actualNpxArguments(args) {
   return fakeProcess.argv.slice(2);
 }
 
+test('nearest in-package parent project is selected with the pinned npm parser', async t => {
+  const f = fixture(t);
+  const parent = path.dirname(f.cwd);
+  fs.writeFileSync(path.join(parent, 'package.json'), JSON.stringify({name:'owned-parent',version:'1.0.0'}));
+  const planned = plan(f, 'npm', ['prefix']);
+  const config = await actualConfig(f, planned.args);
+  assert.equal(config.localPrefix, parent);
+});
+
 test('actual npm config ignores a parent project and its npmrc', async t => {
   const f = fixture(t);
   const planned = plan(f, 'npm', ['prefix']);
@@ -153,18 +162,25 @@ test('config file preflight rejects external paths before following the config c
   const context = {...f, root: repository, npmPath, parser};
   const outside = path.join(path.dirname(repository), 'must-not-be-probed-npm-private');
   const npmrc = path.join(f.cwd, '.npmrc');
-  for (const declaration of [
-    `cafile=${outside}\n`, `globalconfig=${outside}\n`,
-    `//registry.invalid/:certfile=${outside}\n`,
-    `pack-destination=${outside}\n`,
-  ]) {
-    fs.writeFileSync(npmrc, declaration);
+  // The widened root includes fixture()'s synthetic parent project. Give the
+  // intended cwd its own project marker so its npmrc is actually selected.
+  fs.writeFileSync(path.join(f.cwd, 'package.json'), JSON.stringify({name:'owned-config-project',version:'1.0.0'}));
+  for (const name of ['cafile', 'globalconfig', '//registry.invalid/:certfile', 'pack-destination']) {
+    fs.writeFileSync(npmrc, `${name}=${outside}\n`);
     const selected = planArguments({...context, mode: 'npm', args: ['prefix']});
-    await assert.rejects(preflightConfigFiles(context, selected.config), /inside the current portable package/);
+    assert.equal(selected.prefix, f.cwd, name);
+    await assert.rejects(preflightConfigFiles(context, selected.config), /inside the current portable package/, name);
+    const project = selected.config.data.get('project');
+    assert.equal(project.source, npmrc, name);
+    assert.equal(project.raw[name], outside, name);
+    assert.equal(selected.config.data.get('user').source, null, name);
+    assert.equal(selected.config.data.get('global').source, null, name);
   }
   fs.writeFileSync(npmrc, 'registry=https://registry.npmjs.org/\nproxy=http://127.0.0.1:9999\n');
   const selected = planArguments({...context, mode: 'npm', args: ['prefix']});
+  assert.equal(selected.prefix, f.cwd);
   await preflightConfigFiles(context, selected.config);
+  assert.equal(selected.config.data.get('project').source, npmrc);
   assert.equal(selected.config.data.get('cli').data.registry, 'https://registry.npmjs.org/');
   assert.equal(selected.config.data.get('cli').data.proxy, 'http://127.0.0.1:9999');
 });

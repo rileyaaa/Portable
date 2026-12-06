@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -528,12 +529,208 @@ for path in (word, book, deck):
 print("PORTABLE_DOCUMENT_ROUNDTRIP_0172", flush=True)
 '''
 
+DIRECT_POLL_LIMIT = 5
+
+
+def direct_shell_frame(outputs):
+    # Direct tools return a textual transport header. Parse only the actual
+    # response for our call ID, never the command source containing markers.
+    assert len(outputs) == 1 and outputs[0].get("type") == "function_call_output", "Missing or repeated direct tool output"
+    raw = outputs[0].get("output")
+    assert isinstance(raw, str), "Unexpected direct tool response type"
+    match = re.fullmatch(
+        r"Chunk ID: [0-9a-f]+\r?\nWall time: \d+(?:\.\d+)? seconds\r?\n"
+        r"(?:Process running with session ID (?P<session>[1-9]\d*)|Process exited with code (?P<exit>-?\d+))\r?\n"
+        r"(?:Original token count: \d+\r?\n)?(?:Output|Final output):\r?\n(?P<payload>.*)",
+        raw, re.DOTALL)
+    assert match, "Unrecognized direct shell response header"
+    return (int(match["session"]) if match["session"] is not None else None,
+            int(match["exit"]) if match["exit"] is not None else None, match["payload"])
+
+
+NORMAL_POLL_LIMIT = 5
+NORMAL_WAIT_LIMIT = 6
+NORMAL_REQUEST_LIMIT = 2 + NORMAL_POLL_LIMIT + NORMAL_WAIT_LIMIT
+
+
+def normal_cell_frame(outputs, kind):
+    assert len(outputs) == 1 and outputs[0].get("type") == kind, "Missing or repeated Code Mode response"
+    parts = outputs[0].get("output")
+    assert isinstance(parts, list) and parts, "Missing Code Mode response content"
+    assert all(isinstance(p, dict) and p.get("type") == "input_text"
+               and isinstance(p.get("text"), str) for p in parts), "Unexpected Code Mode response content"
+    match = re.fullmatch(
+        r"Script (?:running with cell ID (?P<cell>\S+)|completed)\r?\n"
+        r"Wall time \d+(?:\.\d+)? seconds(?: \(code-mode \d+(?:\.\d+)? seconds; overhead -?\d+(?:\.\d+)? seconds\))?\r?\n"
+        r"Output:\r?\n", parts[0]["text"])
+    assert match, "Code Mode cell failed, terminated or returned an invalid header"
+    return match["cell"], [json.loads(p["text"]) for p in parts[1:]]
+
+
+class NormalCodeModeProbe:
+    """One actual nested shell call per cell; finish that cell before polling the shell."""
+    def __init__(self, namespace, name, args):
+        self.namespace, self.name, self.args = namespace, name, args
+        self.polls = self.waits = 0
+        self.cell = self.session = None
+        self.results, self.payloads, self.chunks = [], [], set()
+        self.call_id = self.kind = None
+        self.evidence = None
+
+    def exec_item(self, suffix, args, call_id):
+        assert self.cell is None and not self.results, "Previous Code Mode cell not drained"
+        self.call_id, self.kind = call_id, "custom_tool_call_output"
+        code = ('const matches = ALL_TOOLS.filter(x=>x.name.endsWith(' + json.dumps(suffix) + ')); '
+                'if(matches.length!==1) throw new Error("Missing unique native shell tool"); '
+                'const r=await tools[matches[0].name](' + json.dumps(args) + '); '
+                'text(JSON.stringify(r));')
+        item = {"type": "custom_tool_call", "call_id": call_id, "name": self.name, "input": code}
+        if self.namespace is not None:
+            item["namespace"] = self.namespace
+        return item
+
+    def start(self):
+        assert self.call_id is None, "Normal probe already started"
+        return self.exec_item("exec_command", self.args, "portable-probe")
+
+    def advance(self, outputs, entries):
+        assert self.evidence is None and self.call_id is not None, "Unexpected Code Mode response after completion"
+        assert all(o.get("call_id") == self.call_id for o in outputs), "Code Mode call identity changed"
+        cell, results = normal_cell_frame(outputs, self.kind)
+        self.results.extend(results)
+        assert len(self.results) <= 1, "Repeated nested shell result"
+        if cell is not None:
+            assert self.cell is None or self.cell == cell, "Code Mode cell identity changed"
+            assert self.waits < NORMAL_WAIT_LIMIT, "Code Mode wait budget exhausted"
+            wait = [(ns, t) for ns, t in entries if ns == self.namespace
+                    and t.get("type") == "function" and t.get("name") == "wait"]
+            assert len(wait) == 1, "Missing unique advertised Code Mode wait"
+            self.cell = cell
+            self.waits += 1
+            self.call_id, self.kind = "portable-probe-wait-" + str(self.waits), "function_call_output"
+            item = {"type": "function_call", "call_id": self.call_id, "name": wait[0][1]["name"],
+                    "arguments": json.dumps({"cell_id": cell, "yield_time_ms": 30000})}
+            if self.namespace is not None:
+                item["namespace"] = self.namespace
+            return item
+        assert len(self.results) == 1, "Completed Code Mode cell lacks nested shell result"
+        result = self.results.pop()
+        self.cell = None
+        assert isinstance(result, dict) and not result.get("isError"), "Native shell tool returned an error"
+        value = result.get("structuredContent", result)
+        assert isinstance(value, dict) and not value.get("isError"), "Invalid nested shell result"
+        chunk, payload = value.get("chunk_id"), value.get("output")
+        session, code = value.get("session_id"), value.get("exit_code")
+        assert isinstance(chunk, str) and chunk and chunk not in self.chunks, "Missing or repeated native output chunk"
+        assert isinstance(payload, str), "Missing native shell output"
+        assert code is None or type(code) is int, "Invalid native shell exit status"
+        assert code is None or code == 0, "Native shell exit: " + str(code)
+        self.chunks.add(chunk)
+        self.payloads.append(payload)
+        if session is not None:
+            assert type(session) is int and session > 0, "Invalid native shell session"
+            assert self.session is None or self.session == session, "Native shell session identity changed"
+            assert self.polls < NORMAL_POLL_LIMIT, "Normal native polling budget exhausted"
+            self.session = session
+            self.polls += 1
+            return self.exec_item("write_stdin", {"session_id": session, "chars": "", "yield_time_ms": 30000},
+                                  "portable-probe-shell-" + str(self.polls))
+        assert code == 0, "Completed Code Mode cell lacks native terminal exit"
+        self.evidence = "".join(self.payloads)
+        return None
+
+
+def normal_protocol_self_test():
+    # Synthetic transport replay only. The actual shell/exit/marker gates run below.
+    entries = [(None, {"type": "function", "name": "wait"})]
+    def new():
+        p = NormalCodeModeProbe(None, "exec", {"cmd": "synthetic-not-executed", "yield_time_ms": 30000})
+        assert p.start()["call_id"] == "portable-probe"
+        return p
+    def frame(p, status, *values):
+        return [{"call_id": p.call_id, "type": p.kind, "output": [
+            {"type": "input_text", "text": status + "\nWall time 31.0 seconds\nOutput:\n"},
+            *({"type": "input_text", "text": json.dumps(v)} for v in values)]}]
+    def running(chunk="7c7670", session=78505, output="left"):
+        return {"chunk_id": chunk, "session_id": session, "output": output}
+    def terminal(chunk="fdca4c", code=0, output="right\n"):
+        return {"chunk_id": chunk, "exit_code": code, "output": output}
+    def reject(action):
+        try:
+            action()
+        except (AssertionError, ValueError):
+            return
+        raise AssertionError("Unsafe normal continuation accepted")
+    # Recorded failure shape: outer cell running with an already delivered inner session.
+    p = new()
+    wait = p.advance(frame(p, "Script running with cell ID 1", running()), entries)
+    assert json.loads(wait["arguments"]) == {"cell_id": "1", "yield_time_ms": 30000}
+    assert p.polls == 0 and p.evidence is None
+    poll = p.advance(frame(p, "Script completed"), entries)
+    assert '"session_id": 78505' in poll["input"] and '"chars": ""' in poll["input"]
+    assert p.advance(frame(p, "Script running with cell ID 2"), entries)["name"] == "wait"
+    assert p.advance(frame(p, "Script completed", terminal()), entries) is None
+    assert p.evidence == "leftright\n" and (p.waits, p.polls) == (2, 1)
+    # Immediate terminal and structured tool envelope.
+    p = new()
+    assert p.advance(frame(p, "Script completed", {"structuredContent": terminal()}), entries) is None
+    assert p.evidence == "right\n"
+    # Repeated outer yield, with the inner result arriving only on the last wait.
+    p = new()
+    for _ in range(2):
+        assert p.advance(frame(p, "Script running with cell ID 1"), entries)["name"] == "wait"
+    assert p.advance(frame(p, "Script completed", terminal()), entries) is None
+    # Explicit script/nested errors, missing responses, missing real terminal, invalid state.
+    for status, values in [
+        ("Script failed", (terminal(),)), ("Script terminated", (terminal(),)),
+        ("Script completed", ()), ("Script completed", (terminal(code=1),)),
+        ("Script completed", ({"isError": True, "structuredContent": terminal()},)),
+        ("Script completed", ({"chunk_id": "a", "output": "no exit"},)),
+        ("Script completed", (running(session=0),)),
+        ("Script completed", (running(), terminal())),
+    ]:
+        p = new()
+        reject(lambda: p.advance(frame(p, status, *values), entries))
+    p = new()
+    reject(lambda: p.advance(frame(p, "Script running with cell ID 1"), []))
+    p = new()
+    p.advance(frame(p, "Script running with cell ID 1"), entries)
+    reject(lambda: p.advance(frame(p, "Script running with cell ID 2"), entries))
+    p = new()
+    p.advance(frame(p, "Script completed", running()), entries)
+    reject(lambda: p.advance(frame(p, "Script completed", running("next", 78506)), entries))
+    p = new()
+    p.advance(frame(p, "Script completed", running()), entries)
+    reject(lambda: p.advance(frame(p, "Script completed", terminal("7c7670")), entries))
+    p = new()
+    wrong = frame(p, "Script completed", terminal())
+    wrong[0]["call_id"] = "other"
+    reject(lambda: p.advance(wrong, entries))
+    p = new()
+    for _ in range(NORMAL_WAIT_LIMIT):
+        p.advance(frame(p, "Script running with cell ID 1"), entries)
+    reject(lambda: p.advance(frame(p, "Script running with cell ID 1"), entries))
+    p = new()
+    for i in range(NORMAL_POLL_LIMIT):
+        p.advance(frame(p, "Script completed", running(str(i))), entries)
+    reject(lambda: p.advance(frame(p, "Script completed", running("extra")), entries))
+    print("R4_NORMAL_PROTOCOL_SELF_TEST=PASS transport_only=true", flush=True)
+
+
 def handler_for(fixture, mode):
     expected = {"browser": BROWSER_MARKER, "browser-check": BROWSER_CHECK_MARKER,
                 "documents": DOCUMENT_MARKER}.get(mode, TOOL_MARKER)
     script = {"browser": "browser.ps1", "browser-check": "browser-check.ps1"}.get(mode, "probe.ps1")
 
+    direct_calls = []
+    direct_payloads = []
+    direct_session = None
+    poll_tools = []
+    normal_probe = None
+
     def handler(body, _):
+        nonlocal direct_session, poll_tools, normal_probe
+        assert handler.completed_requests is None, "Unexpected request after native completion"
         if len(m.MODEL_REQUESTS) == 1:
             prompt = json.dumps({"instructions": body.get("instructions"), "input": body.get("input")},
                                 ensure_ascii=False)
@@ -553,6 +750,10 @@ def handler_for(fixture, mode):
                     "yield_time_ms": 30000, "max_output_tokens": 11000}
             custom = next(((ns, t) for ns, t in entries
                            if t.get("type") == "custom" and t.get("name") == "exec"), None)
+            if mode == "normal" and custom:
+                ns, tool = custom
+                normal_probe = NormalCodeModeProbe(ns, tool["name"], args)
+                return normal_probe.start()
             if custom:
                 ns, tool = custom
                 code = (
@@ -577,12 +778,50 @@ def handler_for(fixture, mode):
                 ns, tool = direct
                 item = {"type": "function_call", "call_id": "portable-probe",
                         "name": tool["name"], "arguments": json.dumps(args)}
+                if mode == "unknown":
+                    direct_calls.append(item["call_id"])
+                    poll_tools = [(namespace, t) for namespace, t in entries
+                                  if namespace == ns and t.get("type") == "function"
+                                  and t.get("name", "").endswith("write_stdin")]
             if ns is not None:
                 item["namespace"] = ns
             return item
-        outputs = m.call_output(body, "portable-probe")
-        evidence = json.dumps(outputs, ensure_ascii=False)
-        print("NATIVE_TOOL_OUTPUT=" + evidence[:60000], flush=True)
+        if normal_probe is not None:
+            assert len(m.MODEL_REQUESTS) == 2 + normal_probe.polls + normal_probe.waits, "Unexpected normal tool turn"
+            outputs = m.call_output(body, normal_probe.call_id)
+            print("NATIVE_TOOL_OUTPUT=" + json.dumps(outputs, ensure_ascii=False)[:60000], flush=True)
+            next_item = normal_probe.advance(outputs, list(m.tool_entries(body.get("tools", []))))
+            if next_item is not None:
+                return next_item
+            evidence = normal_probe.evidence
+            assert expected in evidence.splitlines(), "Completed normal shell lacks actual success line"
+        elif direct_calls:
+            assert len(m.MODEL_REQUESTS) == len(direct_calls) + 1, "Unexpected direct tool turn"
+            outputs = m.call_output(body, direct_calls[-1])
+            session, code, payload = direct_shell_frame(outputs)
+            print("NATIVE_TOOL_OUTPUT=" + json.dumps(outputs, ensure_ascii=False)[:60000], flush=True)
+            direct_payloads.append(payload)
+            if session is not None:
+                assert direct_session is None or session == direct_session, "Direct shell session identity changed"
+                assert len(direct_calls) <= DIRECT_POLL_LIMIT, "Direct native polling budget exhausted"
+                assert len(poll_tools) == 1, "Missing unique advertised write_stdin for direct shell"
+                direct_session = session
+                namespace, poll = poll_tools[0]
+                call_id = "portable-probe-poll-" + str(len(direct_calls))
+                direct_calls.append(call_id)
+                item = {"type": "function_call", "call_id": call_id, "name": poll["name"],
+                        "arguments": json.dumps({"session_id": session, "chars": "", "yield_time_ms": 30000})}
+                if namespace is not None:
+                    item["namespace"] = namespace
+                return item
+            assert code == 0, "Direct native command exit: " + str(code)
+            evidence = "".join(direct_payloads)
+            assert expected in evidence.splitlines(), "Completed direct shell lacks actual success line"
+        else:
+            assert len(m.MODEL_REQUESTS) == 2, "Unexpected additional model turn"
+            outputs = m.call_output(body, "portable-probe")
+            evidence = json.dumps(outputs, ensure_ascii=False)
+            print("NATIVE_TOOL_OUTPUT=" + evidence[:60000], flush=True)
         assert expected in evidence, "Real tool output did not contain success marker: " + expected
         assert "ENV_DIFFERENCES=" not in evidence, "Actual child environment differs from generated policy"
         if mode in {"normal", "unknown"}:
@@ -611,8 +850,15 @@ def handler_for(fixture, mode):
             )
             missing = [marker for marker in required if marker not in evidence]
             assert not missing, "Required native diagnostics failed: " + ", ".join(missing)
+        if normal_probe is not None:
+            print("R4_NORMAL_NATIVE_CONTINUATION=PASS polls=" + str(normal_probe.polls)
+                  + " waits=" + str(normal_probe.waits) + " terminal_exit=0", flush=True)
+        if direct_calls:
+            print("R4_DIRECT_NATIVE_CONTINUATION=PASS polls=" + str(len(direct_calls) - 1) + " terminal_exit=0", flush=True)
+        handler.completed_requests = len(m.MODEL_REQUESTS)
         return {"id": "msg_probe", "type": "message", "role": "assistant", "status": "completed",
                 "content": [{"type": "output_text", "text": DONE, "annotations": []}]}
+    handler.completed_requests = None
     return handler
 
 
@@ -654,6 +900,8 @@ def main():
         raise SystemExit("Windows x64 required")
     mode = sys.argv[1] if len(sys.argv) == 2 else "normal"
     assert mode in {"normal", "browser", "browser-check", "unknown", "documents"}
+    if mode == "normal":
+        normal_protocol_self_test()
     model = {"normal": "gpt-6-sol", "browser": "gpt-6.2-sol", "browser-check": "gpt-6.2-sol",
              "unknown": "portable-synthetic-model", "documents": "gpt-6.2-sol"}[mode]
     for p in (*reversed(ROOT.parents), ROOT):
@@ -667,7 +915,8 @@ def main():
         manifest = json.loads((ROOT / "tool/runtime-manifest.json").read_text(encoding="utf-8-sig"))
         bat = "\u542f\u52a8Codex.bat"
         for relative in ("env.ps1", "run-codex.ps1", bat, "tool/runtime-manifest.json",
-                         "tool/portable-process.ps1", "tool/python", "tool/node", "tool/bin",
+                         "tool/portable-process.ps1", "tool/portable-extension-toml.py",
+                         "tool/python", "tool/node", "tool/bin",
                          "tool/android/platform-tools", "tool/portable-adb.py", "home/skills", *manifest["files"]):
             m.copy_input(relative, fixture)
         if mode in {"browser", "browser-check"}:
@@ -699,7 +948,10 @@ def main():
         fixture_acl_evidence(owned, fixture)
         (fixture / "home/portable-extensions.toml").write_text(
             '[mcp_servers.portable_browser]\ncommand = "synthetic-never-executed"\n', encoding="utf-8")
-        with m.serving(m.provider("", model=model, handler=handler_for(fixture, mode))) as port:
+        handler = handler_for(fixture, mode)
+        max_requests = (NORMAL_REQUEST_LIMIT if mode == "normal" else
+                        2 + DIRECT_POLL_LIMIT if mode == "unknown" else 2)
+        with m.serving(m.provider("", model=model, handler=handler, max_requests=max_requests)) as port:
             (fixture / "env.local.ps1").write_text(
                 '$env:CODEX_AUTH_MODE = "api"\n'
                 '$env:CODEX_PROXY_ENABLED = "false"\n'
@@ -727,7 +979,8 @@ def main():
                 print(out.decode("utf-8", "replace")[-12000:])
                 print(err.decode("utf-8", "replace")[-12000:])
                 raise AssertionError(f"Native fixture failed: {mode}; exit={proc.returncode}; errors={m.MODEL_ERRORS}")
-            assert len(m.MODEL_REQUESTS) == 2
+            assert len(m.MODEL_REQUESTS) == handler.completed_requests
+            assert 2 <= len(m.MODEL_REQUESTS) <= max_requests
             # CLI --json events record the actual native command exit status,
             # rather than guessing it from marker text or escaped JSON.
             exits = []

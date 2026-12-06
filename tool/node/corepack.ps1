@@ -49,12 +49,37 @@ try {
         $PreviousNodeSettings[$Name] = [Environment]::GetEnvironmentVariable($Name, 'Process')
         [Environment]::SetEnvironmentVariable($Name, $null, 'Process')
     }
-    if ($MyInvocation.ExpectingInput) {
-        $input | & $NodeExecutable $PortableNpmScript corepack @args
-    } else {
-        & $NodeExecutable $PortableNpmScript corepack @args
+    function ConvertTo-NativeArgument([AllowEmptyString()][string]$Argument) {
+        if ([string]::IsNullOrEmpty($Argument)) { return '""' }
+        if ($Argument -notmatch '[\s"]') { return $Argument }
+        $builder = New-Object Text.StringBuilder
+        [void]$builder.Append('"')
+        $slashes = 0
+        foreach ($ch in $Argument.ToCharArray()) {
+            if ($ch -eq '\') { $slashes++; continue }
+            if ($ch -eq '"') { [void]$builder.Append(('\' * (2*$slashes+1))); [void]$builder.Append('"'); $slashes=0; continue }
+            if ($slashes) { [void]$builder.Append(('\' * $slashes)); $slashes=0 }
+            [void]$builder.Append($ch)
+        }
+        if ($slashes) { [void]$builder.Append(('\' * (2*$slashes))) }
+        [void]$builder.Append('"')
+        return $builder.ToString()
     }
-    $NpmExitCode = $LASTEXITCODE
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $NodeExecutable
+    $psi.WorkingDirectory = $CurrentDirectory
+    $psi.Arguments = (@($PortableNpmScript,'corepack') + @($args) | ForEach-Object { ConvertTo-NativeArgument ([string]$_) }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $MyInvocation.ExpectingInput
+    $process = [Diagnostics.Process]::Start($psi)
+    try {
+        if ($psi.RedirectStandardInput) {
+            try { foreach ($line in ($input | Out-String -Stream)) { $process.StandardInput.WriteLine($line) } }
+            finally { $process.StandardInput.Close() }
+        }
+        $process.WaitForExit()
+        $NpmExitCode = $process.ExitCode
+    } finally { $process.Dispose() }
 } finally {
     foreach ($Name in $PreviousNodeSettings.Keys) {
         [Environment]::SetEnvironmentVariable($Name, $PreviousNodeSettings[$Name], 'Process')

@@ -13,7 +13,7 @@ if ($ParseErrors.Count -gt 0) { throw "Launcher parse failed: $($ParseErrors[0].
 # Import actual production functions, without executing the Windows launcher or
 # reading package credentials/configuration. Only synthetic fixtures are used.
 foreach ($Name in @('Convert-ToTomlBool', 'Convert-ToFeatureBool',
-        'Get-PortableExtensionPolicy', 'Get-PersistableCodexExtensionToml',
+        'Get-PortableExtensionPolicy', 'ConvertFrom-PortableExtensionTomlResponse', 'Get-PersistableCodexExtensionToml',
         'Get-RuntimeModelIdentityInstructions', 'New-RuntimeModelInstructions',
         'Convert-ToTomlString')) {
     $Definitions = @($LauncherAst.FindAll({
@@ -121,6 +121,20 @@ function Assert-PortableRegularInputFile {
     param([string]$Label, [string]$Path)
     Assert-FixtureFile $Path
 }
+# The production projection now uses the source-root interpreter. Keep the
+# original fixture-only file checks, and use the same explicit response decoder.
+function Invoke-PortableExtensionToml {
+    param([AllowEmptyString()][string]$Text, [AllowEmptyCollection()][string[]]$Namespaces, [switch]$ProjectionOnly)
+    $python = Join-Path $Root 'tool/python/python.exe'
+    $helper = Join-Path $Root 'tool/portable-extension-toml.py'
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))
+    $options = @($Namespaces)
+    if ($ProjectionOnly) { $options = @('--projection-only') + $options }
+    $result = @($encoded | & $python -I -B $helper @options)
+    $exitCode = $LASTEXITCODE
+    return (ConvertFrom-PortableExtensionTomlResponse -Response $result -ExitCode $exitCode)
+}
+
 function Write-Utf8TextAtomic {
     param([string]$Path, [string]$Text)
     Assert-FixtureFile $Path

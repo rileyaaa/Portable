@@ -124,9 +124,9 @@ function Test-LoginJsonTempFile($item) {
 }
 Write-Host ""
 Write-Host "包内临时残留检查：" -ForegroundColor Green
-$RootTempJunk=@(Get-ChildItem -LiteralPath $Root -Force -File -ErrorAction SilentlyContinue | Where-Object { Test-LegacyOpenPyxlRootTemp $_ })
+$RootTempJunk=@(Get-ChildItem -LiteralPath $Root -Force -File -ErrorAction Stop | Where-Object { Test-LegacyOpenPyxlRootTemp $_ })
 $TmpTempJunk=@(); $TmpDir=Join-Path $Root 'tmp'
-if (Test-Path -LiteralPath $TmpDir) { $TmpTempJunk=@(Get-ChildItem -LiteralPath $TmpDir -Force -File -ErrorAction SilentlyContinue | Where-Object { Test-LoginJsonTempFile $_ }) }
+if (Test-Path -LiteralPath $TmpDir) { $TmpTempJunk=@(Get-ChildItem -LiteralPath $TmpDir -Force -File -ErrorAction Stop | Where-Object { Test-LoginJsonTempFile $_ }) }
 if ($RootTempJunk.Count) { $PackageWarnings=$true; Write-Host "  发现包根旧版 openpyxl 临时残留：$($RootTempJunk.Count) 个" -ForegroundColor Yellow } else { Write-Host "  未发现包根旧版 openpyxl 临时残留" }
 if ($TmpTempJunk.Count) { $PackageWarnings=$true; Write-Host "  发现 tmp 内账号检测临时残留：$($TmpTempJunk.Count) 个" -ForegroundColor Yellow } else { Write-Host "  未发现 tmp 内账号检测临时残留" }
 
@@ -159,7 +159,7 @@ if (-not (Test-IsUnderDirectory -Path $PluginMarketplace -Directory $Root)) {
 }
 # A path warning is not authorization to enumerate the linked target.
 if ((Test-IsUnderDirectory -Path $PluginRoot -Directory $Root) -and (Test-Path -LiteralPath $PluginRoot -PathType Container)) {
-    foreach ($dir in Get-ChildItem -LiteralPath $PluginRoot -Directory -Force -ErrorAction SilentlyContinue) {
+    foreach ($dir in Get-ChildItem -LiteralPath $PluginRoot -Directory -Force -ErrorAction Stop) {
         $manifest=Join-Path $dir.FullName '.codex-plugin\plugin.json'
         if (-not (Test-IsUnderDirectory -Path $manifest -Directory $Root)) {
             $PackageWarnings=$true
@@ -171,13 +171,15 @@ if ((Test-IsUnderDirectory -Path $PluginRoot -Directory $Root) -and (Test-Path -
 }
 
 function Get-RegistryValue { param([string]$Path,[string]$Name)
-    try { $item=Get-ItemProperty -LiteralPath $Path -ErrorAction Stop; $prop=$item.PSObject.Properties[$Name]; if($null-ne $prop -and -not [string]::IsNullOrWhiteSpace([string]$prop.Value)){return [string]$prop.Value} } catch {}
+    try { $item=Get-ItemProperty -LiteralPath $Path -ErrorAction Stop; $prop=$item.PSObject.Properties[$Name]; if($null-ne $prop -and -not [string]::IsNullOrWhiteSpace([string]$prop.Value)){return [string]$prop.Value} } catch {
+        if ($_.CategoryInfo.Category -ne [System.Management.Automation.ErrorCategory]::ObjectNotFound) { throw }
+    }
     return ''
 }
 function Get-ActualKnownFolder { param([string]$EnvName,[string]$ShellName,[string]$SpecialFolder)
     $value=Get-RegistryValue 'HKCU:\Volatile Environment' $EnvName
     if([string]::IsNullOrWhiteSpace($value)-and $ShellName){$value=Get-RegistryValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders' $ShellName}
-    if([string]::IsNullOrWhiteSpace($value)-and $SpecialFolder){try{$value=[Environment]::GetFolderPath($SpecialFolder)}catch{}}
+    if([string]::IsNullOrWhiteSpace($value)-and $SpecialFolder){$value=[Environment]::GetFolderPath($SpecialFolder)}
     return $value
 }
 
@@ -188,13 +190,16 @@ if ($ScanHostResidue) {
     $ActualUserProfile=Get-ActualKnownFolder 'USERPROFILE' '' 'UserProfile'
     $ActualAppData=Get-ActualKnownFolder 'APPDATA' 'AppData' 'ApplicationData'
     $ActualLocalAppData=Get-ActualKnownFolder 'LOCALAPPDATA' 'Local AppData' 'LocalApplicationData'
+    if (@($ActualUserProfile,$ActualAppData,$ActualLocalAppData | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
+        throw 'Host residue enumeration incomplete: known folder unavailable.'
+    }
     $targets=New-Object System.Collections.Generic.List[string]
     foreach($pair in @(@($ActualUserProfile,'.codex'),@($ActualUserProfile,'.openai'),@($ActualUserProfile,'.agents\plugins'),@($ActualUserProfile,'plugins'),@($ActualAppData,'OpenAI'),@($ActualLocalAppData,'OpenAI'),@($ActualLocalAppData,'Programs\OpenAI\Codex'))){
         if(-not [string]::IsNullOrWhiteSpace([string]$pair[0])){$t=Join-Path $pair[0] $pair[1]; if(-not (Test-IsUnderDirectory -Path $t -Directory $Root)){$targets.Add($t)|Out-Null}}
     }
-    foreach($p in $targets|Select-Object -Unique){if(Test-Path -LiteralPath $p){$FoundHostResidue=$true;Write-Host "  发现包外残留：$p" -ForegroundColor Yellow}else{Write-Host "  未发现：$p"}}
+    foreach($p in $targets|Select-Object -Unique){if(Test-Path -LiteralPath $p -ErrorAction Stop){$FoundHostResidue=$true;Write-Host "  发现包外残留：$p" -ForegroundColor Yellow}else{Write-Host "  未发现：$p"}}
     $RootDrive=[IO.Path]::GetPathRoot($Root); $driveCache=Join-Path $RootDrive 'Microsoft\Windows\PowerShell\StartupProfileData-NonInteractive'
-    if(-not (Test-IsUnderDirectory -Path $driveCache -Directory $Root) -and (Test-Path -LiteralPath $driveCache)){$FoundHostResidue=$true;Write-Host "  发现盘根 PowerShell 缓存：$driveCache" -ForegroundColor Yellow}
+    if(-not (Test-IsUnderDirectory -Path $driveCache -Directory $Root) -and (Test-Path -LiteralPath $driveCache -ErrorAction Stop)){$FoundHostResidue=$true;Write-Host "  发现盘根 PowerShell 缓存：$driveCache" -ForegroundColor Yellow}
 } else {
     Write-Host ""
     Write-Host "宿主残留检查：未执行。" -ForegroundColor DarkGray

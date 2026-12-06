@@ -110,11 +110,25 @@ $env:XDG_CACHE_HOME = Get-ApkLabSessionScopedPath $InheritedXdgCache (Join-Path 
 $env:XDG_CONFIG_HOME = $env:APPDATA
 $env:XDG_DATA_HOME = $env:LOCALAPPDATA
 $env:XDG_STATE_HOME = Resolve-ApkLabPath (Join-Path $env:LOCALAPPDATA 'state')
-$env:ANDROID_HOME = Resolve-ApkLabPath (Join-Path $Root 'tool\android\sdk')
-$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+$SdkRoot = Resolve-ApkLabPath (Join-Path $Root 'tool\android\sdk')
+$JdkRoot = Resolve-ApkLabPath (Join-Path $Root 'tool\android\jdk')
+$SdkPresent = Test-Path -LiteralPath (Resolve-ApkLabPath (Join-Path $SdkRoot 'cmdline-tools\latest\bin\sdkmanager.bat')) -PathType Leaf -ErrorAction Stop
+if (-not $SdkPresent) {
+    $buildTools = Resolve-ApkLabPath (Join-Path $SdkRoot 'build-tools')
+    if (Test-Path -LiteralPath $buildTools -PathType Container -ErrorAction Stop) {
+        $SdkPresent = @(Get-ChildItem -LiteralPath $buildTools -Directory -ErrorAction Stop | Where-Object {
+            Test-Path -LiteralPath (Resolve-ApkLabPath (Join-Path $_.FullName 'aapt2.exe')) -PathType Leaf -ErrorAction Stop
+        }).Count -gt 0
+    }
+}
+if ($SdkPresent) { $env:ANDROID_HOME = $SdkRoot; $env:ANDROID_SDK_ROOT = $SdkRoot }
+else { Remove-Item Env:ANDROID_HOME,Env:ANDROID_SDK_ROOT -ErrorAction SilentlyContinue }
+$JdkPresent = (Test-Path -LiteralPath (Resolve-ApkLabPath (Join-Path $JdkRoot 'bin\java.exe')) -PathType Leaf -ErrorAction Stop) -and
+              (Test-Path -LiteralPath (Resolve-ApkLabPath (Join-Path $JdkRoot 'bin\javac.exe')) -PathType Leaf -ErrorAction Stop)
+if ($JdkPresent) { $env:JAVA_HOME = $JdkRoot }
+else { Remove-Item Env:JAVA_HOME -ErrorAction SilentlyContinue }
 $env:ANDROID_USER_HOME = Resolve-ApkLabPath (Join-Path $Root 'home-runtime\.android')
 $env:ANDROID_SDK_HOME = Resolve-ApkLabPath (Join-Path $Root 'home-runtime')
-$env:JAVA_HOME = Resolve-ApkLabPath (Join-Path $Root 'tool\android\jdk')
 $env:APKTOOL_FRAMEWORK_DIR = Get-ApkLabSessionScopedPath $InheritedApktool (Join-Path $Root 'cache\android\apktool-framework')
 $env:FRIDA_CACHE_DIR = Get-ApkLabSessionScopedPath $InheritedFrida (Join-Path $Root 'cache\android\frida')
 $env:MITMPROXY_HOME = Get-ApkLabSessionScopedPath $InheritedMitm (Join-Path $Root 'cache\android\mitmproxy')

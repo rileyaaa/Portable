@@ -6,7 +6,7 @@ $Source = [IO.File]::ReadAllText((Join-Path $SourceRoot 'run-codex.ps1'))
 $Tokens=$null; $Errors=$null
 $Ast=[Management.Automation.Language.Parser]::ParseInput($Source,[ref]$Tokens,[ref]$Errors)
 if ($Errors.Count) { throw 'Launcher must parse before migration testing.' }
-foreach ($Name in @('Get-PersistableCodexExtensionToml','Initialize-PortableExtensionStore','Get-PortableExtensionCommandNamespace')) {
+foreach ($Name in @('ConvertFrom-PortableExtensionTomlResponse','Get-PersistableCodexExtensionToml','Initialize-PortableExtensionStore','Get-PortableExtensionCommandNamespace')) {
     $Defs=@($Ast.FindAll({param($Node) $Node -is [Management.Automation.Language.FunctionDefinitionAst]},$true)|Where-Object{$_.Name -ceq $Name})
     if ($Defs.Count -ne 1) { throw ('Expected one production function: ' + $Name) }
     . ([scriptblock]::Create($Defs[0].Extent.Text))
@@ -31,6 +31,19 @@ function Assert-PortablePath($Name,$Path) {
         [IO.File]::WriteAllText($Path,'SYNTHETIC CONCURRENT OWNER',$Utf8)
     }
 }
+# Keep the exact production PowerShell projection function, but use the actual
+# source-root Python in the isolated fixture (the fixture intentionally has no runtime).
+function Invoke-PortableExtensionToml {
+    param([AllowEmptyString()][string]$Text, [AllowEmptyCollection()][string[]]$Namespaces, [switch]$ProjectionOnly)
+    $python = Join-Path $SourceRoot 'tool/python/python.exe'
+    $helper = Join-Path $SourceRoot 'tool/portable-extension-toml.py'
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))
+    $options = @($Namespaces)
+    if ($ProjectionOnly) { $options = @('--projection-only') + $options }
+    $result = @($encoded | & $python -I -B $helper @options)
+    $exitCode = $LASTEXITCODE
+    return (ConvertFrom-PortableExtensionTomlResponse -Response $result -ExitCode $exitCode)
+}
 function Assert-PortableRegularInputFile($Name,$Path) {
     [void](Assert-AutomationPath -Root $Root -Path $Path)
 }
@@ -48,6 +61,21 @@ function Case([string]$Name,[scriptblock]$Body) {
 }
 try {
     Case 'legacy settings are durable before a later command rejection' {
+        # Bind the original native pipeline to its exact synthetic fixture,
+        # proving whether WinPS prepended a BOM without logging configuration.
+        $wirePython = Join-Path $SourceRoot 'tool/python/python.exe'
+        $wireProbe = Join-Path $SourceRoot 'tests/test_portable_extension_toml.py'
+        [void](Assert-AutomationPath -Root $SourceRoot -Path $wirePython)
+        [void](Assert-AutomationPath -Root $SourceRoot -Path $wireProbe)
+        $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Seed))
+        $wireOptions = @('mcp_servers','plugins')
+        $wireReceipt = $wire | & $wirePython -I -B $wireProbe --native-wire-probe @wireOptions
+        $wireExit = $LASTEXITCODE
+        if ([string]$wireReceipt -cnotmatch '^R4_EXTENSION_WIRE=(PASS|FAIL) bom=[01] legacy_base64_reject=[01] argv_ok=[01] wire_ok=[01]$') {
+            throw 'Unexpected extension transport receipt.'
+        }
+        Write-Output ([string]$wireReceipt)
+        Check (($wireExit -eq 0) -and ([string]$wireReceipt -cmatch '^R4_EXTENSION_WIRE=PASS bom=([01]) legacy_base64_reject=\1 argv_ok=1 wire_ok=1$')) 'Original extension fixture wire or arguments differ.'
         [IO.File]::WriteAllText($Config,$Seed,$Utf8)
         . $Startup
         Check (-not (Test-Path -LiteralPath $Config)) 'Stale generated config was not removed.'
@@ -71,6 +99,37 @@ try {
         [IO.File]::WriteAllText($Config,$Seed,$Utf8)
         . $Startup
         Check ($PreservedExtensionToml -ceq '' -and (Get-Item -LiteralPath $Store).Length -eq 0) 'Deleted settings were resurrected.'
+    }
+    Case 'explicit empty response and fail-closed response framing under strict mode' {
+        & {
+            Set-StrictMode -Version Latest
+            $empty = Invoke-PortableExtensionToml -Text '' -Namespaces @('plugins')
+            Check ($empty -is [string] -and $empty.Length -eq 0) 'Empty TOML did not produce a distinct successful empty string.'
+            $filtered = Invoke-PortableExtensionToml -Text $Seed -Namespaces @()
+            Check ($filtered -is [string] -and $filtered.Length -eq 0) 'Empty namespace selection did not produce a distinct successful empty string.'
+            $value = ConvertFrom-PortableExtensionTomlResponse -Response @('R4_EXTENSION_OK:Zg==') -ExitCode 0
+            Check ($value -is [string] -and $value -ceq 'f') 'Singleton response decoding changed.'
+            $missing = 'Extension TOML response missing or malformed; original configuration retained.'
+            $invalid = 'Extension TOML response invalid; original configuration retained.'
+            $failed = 'Extension TOML parsing failed; original configuration retained.'
+            foreach ($bad in @(
+                @{Response=$null; ExitCode=0; Expected=$missing},
+                @{Response=@(); ExitCode=0; Expected=$missing},
+                @{Response=''; ExitCode=0; Expected=$missing},
+                @{Response=@('R4_EXTENSION_OK:','R4_EXTENSION_OK:'); ExitCode=0; Expected=$missing},
+                @{Response='unframed'; ExitCode=0; Expected=$missing},
+                @{Response='R4_EXTENSION_OK:Zg='; ExitCode=0; Expected=$invalid},
+                @{Response='R4_EXTENSION_OK:Zh=='; ExitCode=0; Expected=$invalid},
+                @{Response='R4_EXTENSION_OK:/w=='; ExitCode=0; Expected=$invalid},
+                @{Response='R4_EXTENSION_OK:'; ExitCode=1; Expected=$failed}
+            )) {
+                $rejected = $false
+                try { $null = ConvertFrom-PortableExtensionTomlResponse -Response $bad.Response -ExitCode $bad.ExitCode }
+                catch { $rejected = $_.Exception.Message -ceq $bad.Expected }
+                Check $rejected 'Invalid response was accepted or did not reach the expected rejection.'
+            }
+            Write-Output 'R4_EXTENSION_RESPONSE=PASS empty=2 singleton=1 negatives=9 strict_mode=true'
+        }
     }
     Case 'fresh and extension-free configurations need no store' {
         . $Startup
@@ -108,6 +167,21 @@ try {
             Check (-not (Test-Path -LiteralPath $Store)) 'Linked source was migrated.'
             Check ([IO.File]::ReadAllText($Target) -ceq $Seed) 'Linked target changed.'
         } finally { [IO.File]::Delete($Config) }
+    }
+    Case 'cleanup recovery precedes bootstrap' {
+        $Recovery = Join-Path $FixtureHome 'portable-extensions.legacy.toml'
+        [IO.File]::WriteAllText($Recovery,$Seed,$Utf8)
+        [IO.File]::WriteAllText($Config,"sandbox_mode = 'read-only'",$Utf8)
+        . $Startup
+        Check ([IO.File]::ReadAllText($Store).Contains('[mcp_servers.saved]')) 'Cleanup recovery was not migrated.'
+        Check (-not (Test-Path -LiteralPath $Recovery)) 'Committed recovery was not retired.'
+    }
+    Case 'malformed legacy TOML cannot become an empty migration' {
+        $Broken = '[mcp_servers.incomplete'
+        [IO.File]::WriteAllText($Config,$Broken,$Utf8)
+        Rejected { . $Startup }
+        Check ([IO.File]::ReadAllText($Config) -ceq $Broken) 'Malformed input was discarded.'
+        Check (-not (Test-Path -LiteralPath $Store)) 'Malformed input became an empty store.'
     }
     Write-Output ("$script:Passed production legacy-extension migration groups passed; synthetic inputs only.")
 } finally {

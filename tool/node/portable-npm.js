@@ -48,14 +48,16 @@ function portableEnvironment(root, inherited) {
     NPM_CONFIG_CACHE: 'cache/npm', NPM_CONFIG_PREFIX: 'cache/npm-prefix',
     NPM_CONFIG_USERCONFIG: 'home-runtime/.npmrc', NPM_CONFIG_GLOBALCONFIG: 'cache/npm/global.npmrc',
     NODE_REPL_HISTORY: 'home-runtime/.node_repl_history',
+    NPM_CONFIG_STORE_DIR: 'cache/pnpm-store', PNPM_CONFIG_STORE_DIR: 'cache/pnpm-store',
   };
   const files = new Set(['NPM_CONFIG_USERCONFIG', 'NPM_CONFIG_GLOBALCONFIG', 'NODE_REPL_HISTORY']);
   // Preserve the main launcher's package-local session caches. A stale inherited
   // path is replaced without probing that old/outside location.
   for (const [key, relative] of Object.entries(values)) {
     let value = path.join(root, relative);
-    if (inherited[key]) {
-      const candidate = path.resolve(inherited[key]);
+    const inheritedName = Object.keys(inherited).find(name => name.toUpperCase() === key);
+    if (inheritedName && inherited[inheritedName]) {
+      const candidate = path.resolve(inherited[inheritedName]);
       const rel = path.relative(root, candidate);
       if (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) value = candidate;
     }
@@ -113,6 +115,24 @@ function npxOptionCount(args, definitions, shorthands) {
   return args.length;
 }
 
+function nearestPackageProject(root, cwd) {
+  root = path.resolve(root);
+  const start = inside(root, cwd, {directory: true, required: true});
+  for (let current = start; ; current = path.dirname(current)) {
+    for (const [name, directory] of [['package.json', false], ['node_modules', true]]) {
+      const candidate = path.join(current, name);
+      // Inspect ancestors and link/type boundaries before accepting a marker.
+      inside(root, candidate, {directory});
+      let info;
+      try { info = fs.lstatSync(candidate); }
+      catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+      if (info) return current;
+    }
+    if (path.relative(root, current) === '') break;
+  }
+  return start;
+}
+
 function planArguments({root, cwd, mode, args, env, npmPath, parser}) {
   if (!['npm', 'npx'].includes(mode)) throw new Error('Use npm or npx');
   cwd = inside(root, cwd, {directory: true, required: true});
@@ -128,7 +148,7 @@ function planArguments({root, cwd, mode, args, env, npmPath, parser}) {
   config.loadEnv();
   const cli = config.data.get('cli').data;
   const global = cli.global === true || cli.location === 'global';
-  const selected = Object.hasOwn(cli, 'prefix') ? cli.prefix : global ? env.NPM_CONFIG_PREFIX : cwd;
+  const selected = Object.hasOwn(cli, 'prefix') ? cli.prefix : global ? env.NPM_CONFIG_PREFIX : nearestPackageProject(root, cwd);
   if (typeof selected !== 'string' || !selected) throw new Error('npm --prefix requires a package-local directory');
   const prefix = inside(root, path.resolve(cwd, selected), {directory: true});
   for (const file of ['package.json', '.npmrc']) inside(root, path.join(prefix, file));
@@ -221,4 +241,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = {inside, portableEnvironment, corepackEnvironment, planArguments, npxOptionCount, preflightConfigFiles};
+module.exports = {inside, nearestPackageProject, portableEnvironment, corepackEnvironment, planArguments, npxOptionCount, preflightConfigFiles};

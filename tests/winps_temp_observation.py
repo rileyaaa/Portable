@@ -735,7 +735,8 @@ def temp_stream(capture, incoming, outgoing):
 
 def temp_worker_main():
     source = os.environ.get("GITHUB_SHA", "")
-    require(re.fullmatch(r"[0-9a-f]{40}", source) and release_scope(source)
+    require(re.fullmatch(r"[0-9a-f]{40}", source)
+            and (release_scope(source) or targeted_scope(source))
             and Path.cwd() == ROOT and Path(sys.executable).absolute() == ROOT / "tool/python/python.exe",
             "Unapproved owned TEMP sampler execution")
     raw = sys.stdin.buffer.readline(16385)
@@ -3022,13 +3023,17 @@ def normalized_path(path):
     return os.path.normcase(os.path.normpath(path))
 
 
-def release_scope(source):
+def observation_environment(source):
     return (os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
             and os.environ.get("GITHUB_REPOSITORY") == "rileyaaa/Portable"
-            and os.environ.get("GITHUB_SHA") == source
+            and os.environ.get("GITHUB_SHA") == source)
+
+
+def release_scope(source):
+    return (observation_environment(source)
             and (os.environ.get("GITHUB_REF"), os.environ.get("GITHUB_EVENT_NAME")) in (
-                ("refs/heads/dev/portable-0.172.0-r4-final3", "push"),
+                ("refs/heads/dev/portable-0.172.0-r4-repack6", "push"),
                 ("refs/heads/main", "workflow_dispatch")))
 
 
@@ -3038,7 +3043,7 @@ TARGETED_WORKFLOW = "r4-winps-temp-targeted-once.yml"
 def targeted_scope(source):
     # A separately identified, read-only source checkout. It cannot
     # emit a formal ZIP receipt or satisfy the release publisher.
-    return (release_scope(source) and os.environ.get("GITHUB_EVENT_NAME") == "push"
+    return (observation_environment(source) and os.environ.get("GITHUB_EVENT_NAME") == "push"
             and os.environ.get("GITHUB_REF") == "refs/heads/dev/portable-0.172.0-r4-final3"
             and os.environ.get("GITHUB_WORKFLOW_REF") ==
                 "rileyaaa/Portable/.github/workflows/" + TARGETED_WORKFLOW +

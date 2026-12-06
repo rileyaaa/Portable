@@ -37,7 +37,7 @@ if ($helperItem.PSIsContainer -or ($helperItem.Attributes -band [IO.FileAttribut
 $root = Get-AutomationRoot
 $worker = Assert-AutomationPath -Root $root -Path (Join-Path $PSScriptRoot 'desktop-worker.ps1')
 $session = New-AutomationDirectory -Root $root -Path (Join-Path $root ('tmp\desktop-' + [Guid]::NewGuid().ToString('N')))
-$arguments = @('-NoLogo','-NoProfile','-NonInteractive','-File',$worker,
+$arguments = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$worker,
     '-TargetProcessId',[string]$TargetProcessId,'-Action',$Action,'-MaxNodes',[string]$MaxNodes,'-TaskAuthorized')
 if ($AutomationId) { $arguments += @('-AutomationId',$AutomationId) }
 if ($Action -eq 'SetValue') {

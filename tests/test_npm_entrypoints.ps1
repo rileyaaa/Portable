@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $NodeDirectory = Join-Path $Root 'tool/node'
 $Fixture = $null
+$CorepackSession = $null
 $Passed = 0
 
 function Assert-True {
@@ -32,7 +33,7 @@ foreach ($Mode in @('npm', 'npx', 'corepack')) {
     $null = [Management.Automation.Language.Parser]::ParseFile($PsPath, [ref]$Tokens, [ref]$Errors)
     Assert-True ($Errors.Count -eq 0) 'PowerShell wrapper must parse'
     $Ps = [IO.File]::ReadAllText($PsPath)
-    Assert-True ($Ps.Contains('& $NodeExecutable $PortableNpmScript ' + $Mode + ' @args')) 'PowerShell must preserve arguments as an array'
+    Assert-True ($Ps.Contains('$psi.Arguments =') -and $Ps.Contains('ConvertTo-NativeArgument') -and $Ps.Contains('@($args)')) 'PowerShell must quote each native argument through ProcessStartInfo'
     Assert-True ($Ps -notmatch '(?i)Invoke-Expression|npm-prefix\.js') 'PowerShell must not rediscover or evaluate npm commands'
     $Sh = [IO.File]::ReadAllText((Join-Path $NodeDirectory $Mode))
     Assert-True ($Sh.Contains('-File "$entry_dir/' + $Mode + '.ps1" "$@"')) 'Git Bash must forward to the guarded local PowerShell entrypoint'
@@ -92,6 +93,7 @@ function Invoke-PortableNpmFixture {
     }
     # If a shim forgets to clear startup injection, even --version will fail.
     $Start.EnvironmentVariables['NODE_OPTIONS'] = '--require="' + $InjectionScript + '"'
+    $Start.EnvironmentVariables['ERRORLEVEL'] = '99'
     $Process = New-Object Diagnostics.Process
     $Process.StartInfo = $Start
     try {
@@ -168,6 +170,49 @@ try {
     Write-Output 'PASS npm bootstrap checks ancestors before following a junction'
     $InjectionScript = Join-Path $Fixture 'forbidden-startup.js'
     [IO.File]::WriteAllText($InjectionScript, 'throw new Error("npm shim did not remove NODE_OPTIONS");', $Encoding)
+    # Pass PowerShell values directly to each shipped wrapper, not through
+    # CMD or a second Windows argv binder. The Node executable is unchanged;
+    # the package-owned JS probe only echoes argv and returns a known code.
+    $argvRoot = Join-Path $Fixture 'argv package'
+    $argvNode = Join-Path $argvRoot 'tool\node'
+    [void](New-Item -ItemType Directory -Path $argvNode -Force)
+    Copy-Item -LiteralPath (Join-Path $NodeDirectory 'node.exe') -Destination (Join-Path $argvNode 'node.exe')
+    [IO.File]::WriteAllText((Join-Path $argvNode 'portable-npm.js'),'process.stdout.write(JSON.stringify(process.argv.slice(2))); process.exitCode=37;',$Encoding)
+    foreach ($mode in @('npm','npx','corepack')) {
+        $entryName = $mode + '.ps1'
+        Copy-Item -LiteralPath (Join-Path $NodeDirectory $entryName) -Destination (Join-Path $argvNode $entryName)
+        $body = @'
+$values = @('', 'a"b', 'space tail\', 'x\"y', 'plain')
+& $env:PORTABLE_TEST_ARGV_ENTRY @values
+exit $LASTEXITCODE
+'@
+        $psi = New-Object Diagnostics.ProcessStartInfo
+        $psi.FileName = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        $psi.Arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($body))
+        $psi.WorkingDirectory = $argvRoot
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        foreach ($name in @('HOME','USERPROFILE','APPDATA','LOCALAPPDATA','PROGRAMDATA','ALLUSERSPROFILE','TEMP','TMP','TMPDIR')) { $psi.EnvironmentVariables[$name] = $RuntimeDirectory }
+        $psi.EnvironmentVariables['PSModuleAnalysisCachePath'] = 'NUL'
+        $psi.EnvironmentVariables['PORTABLE_TEST_ARGV_ENTRY'] = Join-Path $argvNode $entryName
+        $psi.EnvironmentVariables['ERRORLEVEL'] = '99'
+        $proc = [Diagnostics.Process]::Start($psi)
+        try {
+            $output = $proc.StandardOutput.ReadToEndAsync()
+            $errors = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit(60000)) { $proc.Kill(); throw 'Owned argv probe timed out.' }
+            $json = $output.GetAwaiter().GetResult()
+            Assert-True (-not [string]::IsNullOrWhiteSpace($json)) 'Native argv probe returned no JSON'
+            $actual = @((ConvertFrom-Json -InputObject $json -ErrorAction Stop))
+            [void]$errors.GetAwaiter().GetResult()
+            $expected = @($mode, '', 'a"b', 'space tail\', 'x\"y', 'plain')
+            Assert-True ($proc.ExitCode -eq 37 -and $actual.Count -eq $expected.Count) 'Native argv/exit count differs'
+            for ($i=0;$i -lt $expected.Count;$i++) { Assert-True ($actual[$i] -is [string] -and $actual[$i] -ceq $expected[$i]) ('Native argv differs at index ' + $i) }
+        } finally { $proc.Dispose() }
+        Write-Output ('R4_REPACK_NATIVE_ARGV=PASS mode='+$mode+' exit=37')
+    }
     foreach ($Entry in @('npm.cmd', 'npx.cmd', 'npm.ps1', 'npx.ps1', 'corepack.cmd', 'corepack.ps1')) {
         $Result = Invoke-PortableNpmFixture $Entry @('--version')
         Assert-True ($Result.ExitCode -eq 0 -and $Result.Output -match '^\d+\.\d+\.\d+$') "$Entry --version failed: $($Result.Error)"

@@ -242,6 +242,49 @@ function Test-IsProtectedPath([string]$Path) {
 $PersistentHomeFilePaths = @(
     'auth.json','auth-account-json.json','auth-browser.json','auth-transition.block','logout-browser.block','logout-account_json.block','installation_id','mode','portable-extensions.toml','cap_sid'
 ) | ForEach-Object { Resolve-FullPath (Join-Path $Root ('home\' + $_)) }
+# Persistent files must be visible to both the planner and the recursive
+# deletion guard. Do not execute env.ps1 or env.local.ps1 while cleaning.
+foreach ($relative in @('home-runtime\.npmrc','cache\npm\global.npmrc','home\portable-extensions.legacy.toml')) {
+    [void]$Protected.Add([pscustomobject]@{Name='Persistent configuration'; Path=(Join-Path $Root $relative)})
+}
+foreach ($path in $PersistentHomeFilePaths) {
+    [void]$Protected.Add([pscustomobject]@{Name='Persistent home state'; Path=$path})
+}
+$instructionHome = Join-Path $Root 'home'
+if (Test-Path -LiteralPath $instructionHome -PathType Container -ErrorAction Stop) {
+    Assert-PackagePath $instructionHome
+    foreach ($md in @(Get-ChildItem -LiteralPath $instructionHome -Filter '*.md' -File -Force -ErrorAction Stop)) {
+        Assert-PackagePath $md.FullName
+        [void]$Protected.Add([pscustomobject]@{Name='Persistent instructions'; Path=$md.FullName})
+    }
+}
+foreach ($name in @('env.ps1','env.local.ps1')) {
+    $configSource = Join-Path $Root $name
+    if (-not (Test-Path -LiteralPath $configSource -ErrorAction Stop)) { continue }
+    Assert-PackagePath $configSource
+    $sourceItem = Get-Item -LiteralPath $configSource -Force -ErrorAction Stop
+    if ($sourceItem.PSIsContainer -or ($sourceItem.PSObject.Properties['LinkType'] -and $sourceItem.LinkType) -or ([string]$sourceItem.Mode).Contains('l')) {
+        throw 'Cannot safely inspect instruction references; no cleanup performed.'
+    }
+    foreach ($line in ([IO.File]::ReadAllLines($configSource,(New-Object Text.UTF8Encoding($false,$true))))) {
+        if ($line -notmatch '^\s*\$env:CODEX_MODEL_INSTRUCTIONS_FILE\s*=') { continue }
+        if ($line -match '^\s*\$env:CODEX_MODEL_INSTRUCTIONS_FILE\s*=\s*"([^"]*)"\s*(?:#.*)?$') { $reference = $Matches[1] }
+        elseif ($line -match '^\s*\$env:CODEX_MODEL_INSTRUCTIONS_FILE\s*=\s*''((?:''''|[^''])*)''\s*(?:#.*)?$') { $reference = $Matches[1].Replace("''", "'") }
+        elseif ($name -eq 'env.ps1' -and $line -match '^\s*\$env:CODEX_MODEL_INSTRUCTIONS_FILE\s*=\s*Find-CodexPortableModelInstructions -Model \$env:CODEX_MODEL\s*$') { continue }
+        else { throw 'Unsupported model instruction reference; no cleanup performed.' }
+        $reference = $reference.Trim()
+        if (-not $reference) { continue }
+        if (-not [IO.Path]::IsPathRooted($reference)) { $reference = Join-Path $instructionHome $reference }
+        $reference = Resolve-FullPath $reference
+        Assert-PackagePath $reference
+        if ($reference -ieq (Join-Path $instructionHome 'config.toml')) { throw 'Instruction file conflicts with generated configuration; no cleanup performed.' }
+        if (Test-Path -LiteralPath $reference -ErrorAction Stop) {
+            $item = Get-Item -LiteralPath $reference -Force -ErrorAction Stop
+            if ($item.PSIsContainer -or ($item.PSObject.Properties['LinkType'] -and $item.LinkType) -or ([string]$item.Mode).Contains('l')) { throw 'Unsafe instruction reference; no cleanup performed.' }
+        }
+        [void]$Protected.Add([pscustomobject]@{Name='Referenced instructions'; Path=$reference})
+    }
+}
 # `.keep` is a package skeleton marker only at known package-owned locations. Do not
 # preserve an arbitrary user/project file merely because its basename is `.keep`.
 $ExpectedKeepFilePaths = @(
@@ -363,6 +406,42 @@ function Get-ItemSize($item) {
     foreach ($file in @($snapshot.Files)) { $sum += [long]$file.Length }
     return $sum
 }
+function Save-UnmigratedExtensionConfig {
+    $config = Join-Path $Root 'home\config.toml'
+    $store = Join-Path $Root 'home\portable-extensions.toml'
+    $legacy = Join-Path $Root 'home\portable-extensions.legacy.toml'
+    foreach ($path in @($config,$store,$legacy)) { Assert-PackagePath $path }
+    # An existing sidecar is authoritative, including an empty store. An
+    # existing legacy recovery is never overwritten by a later bootstrap.
+    foreach ($path in @($store,$legacy)) {
+        if (Test-Path -LiteralPath $path -ErrorAction Stop) {
+            $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+            if ($item.PSIsContainer -or ($item.PSObject.Properties['LinkType'] -and $item.LinkType) -or ([string]$item.Mode).Contains('l')) { throw 'Unsafe extension migration state; no cleanup performed.' }
+            return
+        }
+    }
+    if (-not (Test-Path -LiteralPath $config -ErrorAction Stop)) { return }
+    $source = Get-Item -LiteralPath $config -Force -ErrorAction Stop
+    if ($source.PSIsContainer -or ($source.PSObject.Properties['LinkType'] -and $source.LinkType) -or ([string]$source.Mode).Contains('l')) { throw 'Unsafe legacy extension source; no cleanup performed.' }
+    $stage = Join-Path (Split-Path -Parent $legacy) ('.extension-recovery-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    Assert-PackagePath $stage
+    $owned = $false
+    try {
+        $inputStream = [IO.File]::Open($config,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        try {
+            $outputStream = [IO.File]::Open($stage,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            $owned = $true
+            try { $inputStream.CopyTo($outputStream); $outputStream.Flush($true) }
+            finally { $outputStream.Dispose() }
+        } finally { $inputStream.Dispose() }
+        Assert-PackagePath $legacy
+        [IO.File]::Move($stage,$legacy)
+        $owned = $false
+    } finally {
+        if ($owned) { [IO.File]::Delete($stage) }
+    }
+}
+
 function Write-SafeBootstrapConfig {
     $configPath = Join-Path $Root 'home\config.toml'
     Assert-PackagePath $configPath
@@ -491,6 +570,10 @@ foreach ($row in $plan) { Write-Host ("  {0,-18} {1,5} 项  {2,12:N0} 字节" -f
 Write-Host ("  ---- 合计约 " + [math]::Round($grand / 1MB, 2) + " MB ----") -ForegroundColor Yellow
 if ($WhatIf) { [Console]::WriteLine('CLEANUP_PREVIEW'); Write-Host "[预览模式] 未删除任何文件。" -ForegroundColor Cyan; if ($null -ne $CleanupPackageFileLock) { $CleanupPackageFileLock.Dispose(); $CleanupPackageFileLock = $null }; exit 0 }
 if (-not $Yes) { if (-not (Read-YesNo "确认执行清理？" 'N')) { [Console]::WriteLine(); [Console]::WriteLine('CLEANUP_CANCELLED'); Write-Host "已取消，未删除任何文件。" -ForegroundColor Cyan; if ($null -ne $CleanupPackageFileLock) { $CleanupPackageFileLock.Dispose(); $CleanupPackageFileLock = $null }; exit 0 } }
+# Preserve the exact legacy bytes before the first destructive operation.
+# The next launcher parses them strictly and commits the sidecar before removal.
+try { Save-UnmigratedExtensionConfig }
+catch { Write-Host 'CLEANUP_LEGACY_PRESERVATION_FAILED; no cleanup performed.' -ForegroundColor Red; exit 1 }
 $freed=0L; $errs=0
 # A locked/unremovable child can make directory removal throw after earlier
 # items have already been removed (including generated config.toml).

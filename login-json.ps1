@@ -2370,7 +2370,7 @@ function Test-IsInternalLoginJsonFile {
 
 function Get-LoginCredentialFiles {
     if (-not (Test-Path -LiteralPath $LoginDir)) { return @() }
-    return @(Get-ChildItem -LiteralPath $LoginDir -Filter "*.json" -File -ErrorAction SilentlyContinue |
+    return @(Get-ChildItem -LiteralPath $LoginDir -Filter "*.json" -File -ErrorAction Stop |
         Where-Object { -not (Test-IsInternalLoginJsonFile $_.Name) } |
         Where-Object { Test-IsPortableSingleLinkRegularFile -Path $_.FullName -Directory $LoginDir } |
         Sort-Object Name)
@@ -2478,6 +2478,7 @@ function Write-ScanCache {
     $records = @($Results | ForEach-Object { ConvertTo-ResultRecord $_ })
     $payload = [ordered]@{
         cache_version = $ScanCacheVersion
+        complete = ($ScanLimit -eq 0 -and $CredentialLimit -eq 0)
         generated_at = (Get-Date).ToUniversalTime().ToString("o")
         client_version = $ClientVersion
         scan_limit = $ScanLimit
@@ -2495,7 +2496,7 @@ function Read-ScanCache {
     try {
         $raw = [System.IO.File]::ReadAllText($ScanCachePath, [System.Text.Encoding]::UTF8)
         $cache = $raw | ConvertFrom-Json
-        if ($null -eq $cache) { return $null }
+        if ($null -eq $cache -or $cache.complete -isnot [bool] -or -not $cache.complete) { return $null }
         $cacheVersion = 0
         if (-not [int]::TryParse([string]$cache.cache_version, [ref]$cacheVersion) -or $cacheVersion -ne $ScanCacheVersion) { return $null }
         if ([string]$cache.client_version -ne $ClientVersion) { return $null }
@@ -2531,6 +2532,7 @@ function Read-ScanCache {
 
 function Read-CsvReportCache {
     $csvPath = Join-Path $LoginDir "login_json_report.csv"
+    if (Test-Path -LiteralPath ($csvPath + '.partial') -ErrorAction Stop) { return $null }
     if (-not (Test-IsPortableSingleLinkRegularFile -Path $csvPath -Directory $LoginDir)) { return $null }
     $modelSlug = $env:CODEX_MODEL
     if ([string]::IsNullOrWhiteSpace($modelSlug)) { return $null }
@@ -2545,6 +2547,18 @@ function Read-CsvReportCache {
         }
 
         $rows = @(Import-Csv -LiteralPath $csvPath -Encoding UTF8)
+        $expected = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($file in $credentialFiles) {
+            foreach ($entry in @(Get-CredentialEntriesForFile -Path $file.FullName)) {
+                if ($entry.LoadError -or -not $expected.Add($file.Name + '#' + [string]$entry.CredentialIndex)) { return $null }
+            }
+        }
+        foreach ($row in $rows) {
+            $fileName = ([string]$row.'文件名') -replace '(?i)(\.json)#\d+$', '$1'
+            $index = -1
+            if (-not [int]::TryParse([string]$row.'凭证序号',[ref]$index) -or -not $expected.Remove($fileName + '#' + [string]$index)) { return $null }
+        }
+        if ($expected.Count -ne 0) { return $null }
         # Legacy CSV has no authoritative generated_at or file revision.
         # If it contains a retained error, force a fresh scan instead.
         if (@($rows | Where-Object { $_.'状态' -eq 'ERROR_KEPT' }).Count -gt 0) { return $null }
@@ -2800,9 +2814,13 @@ function Scan-LoginJson {
     param([switch]$SkipPrune)
     Clear-LoginJsonTempFiles
     $clientVersion = Get-CodexClientVersion
-    $allFiles = @(Get-LoginCredentialFiles)
     $scanLimit = Resolve-MaxFiles
     $credentialLimit = Resolve-MaxCredentials
+    # Publish the incomplete marker atomically before enumeration/probing. An
+    # interruption can no longer leave an earlier report looking authoritative.
+    Write-Utf8JsonFile -Path $ScanCachePath -InputObject ([ordered]@{ cache_version=$ScanCacheVersion; complete=$false; client_version=$clientVersion; scan_limit=$scanLimit; credential_limit=$credentialLimit }) -Depth 64
+    $sampled = ($scanLimit -gt 0 -or $credentialLimit -gt 0)
+    $allFiles = @(Get-LoginCredentialFiles)
     if ($scanLimit -gt 0) {
         $files = @($allFiles | Select-Object -First $scanLimit)
     } else {
@@ -2810,15 +2828,16 @@ function Scan-LoginJson {
     }
     $results = @()
     if ($allFiles.Count -eq 0) {
-        $report = Write-Report -Results @() -ClientVersion $clientVersion -TotalFiles 0 -ScanLimit $scanLimit
-        [void](Write-ScanCache -Results @() -ClientVersion $clientVersion -ScannedFiles @() -ScanLimit $scanLimit -CredentialLimit $credentialLimit)
+        $report = Write-Report -Results @() -ClientVersion $clientVersion -TotalFiles 0 -ScanLimit $scanLimit -Partial:$sampled
+        if (-not $sampled) { [void](Write-ScanCache -Results @() -ClientVersion $clientVersion -ScannedFiles @() -ScanLimit $scanLimit -CredentialLimit $credentialLimit) }
+        else { Write-Host 'SCAN_INCOMPLETE: sampled scope; complete cache not written.' -ForegroundColor Yellow }
         Write-Host "No JSON files found in: $LoginDir" -ForegroundColor Yellow
         Write-Host "CSV: $report"
         return @()
     }
     if ($files.Count -eq 0) {
-        $report = Write-Report -Results @() -ClientVersion $clientVersion -TotalFiles $allFiles.Count -ScanLimit $scanLimit
-        [void](Write-ScanCache -Results @() -ClientVersion $clientVersion -ScannedFiles @() -ScanLimit $scanLimit -CredentialLimit $credentialLimit)
+        $report = Write-Report -Results @() -ClientVersion $clientVersion -TotalFiles $allFiles.Count -ScanLimit $scanLimit -Partial
+        Write-Host 'SCAN_INCOMPLETE: no enumerated targets; complete cache not written.' -ForegroundColor Yellow
         Write-Host "MaxFiles is 0? Full scan is enabled; if this appears unexpectedly, check CODEX_LOGIN_JSON_MAX_FILES." -ForegroundColor Yellow
         Write-Host "CSV: $report"
         return @()
@@ -2862,6 +2881,10 @@ function Scan-LoginJson {
         Write-Host "Checking $($targets.Count) credential entries from $($files.Count) login JSON file(s) in parallel (throttle=$limit)..." -ForegroundColor Cyan
         $results = @(Invoke-ParallelCredentialChecks -Targets $targets -ClientVersion $clientVersion -Limit $limit)
     }
+    if (@($results).Count -ne @($targets).Count) {
+        Save-PartialReport -Results @($results) -Force
+        throw 'SCAN_INCOMPLETE: not every credential target has a result.'
+    }
     $prunedCount = 0
     if (-not $SkipPrune) {
         $prunedCount = Prune-InvalidCredentialEntries -Results $results
@@ -2871,8 +2894,12 @@ function Scan-LoginJson {
         Write-Host "Credential revision or indexes changed; rescanning once before writing cache and reports." -ForegroundColor Cyan
         return @(Scan-LoginJson -SkipPrune)
     }
-    $reportPath = Write-Report -Results $results -ClientVersion $clientVersion -TotalFiles $allFiles.Count -ScanLimit $scanLimit
-    $cachePath = Write-ScanCache -Results $results -ClientVersion $clientVersion -ScannedFiles $files -ScanLimit $scanLimit -CredentialLimit $credentialLimit
+    $incomplete = $sampled -or $needsRescan
+    $reportPath = Write-Report -Results $results -ClientVersion $clientVersion -TotalFiles $allFiles.Count -ScanLimit $scanLimit -Partial:$incomplete
+    $cachePath = $ScanCachePath
+    if (-not $incomplete) {
+        $cachePath = Write-ScanCache -Results $results -ClientVersion $clientVersion -ScannedFiles $files -ScanLimit $scanLimit -CredentialLimit $credentialLimit
+    } else { Write-Host 'SCAN_INCOMPLETE: sampled or changed scope; complete cache not written.' -ForegroundColor Yellow }
     $validCount = @($results | Where-Object { $_.Status -eq "VALID" }).Count
     $deletedCount = @($results | Where-Object { $_.Status -eq "INVALID_DELETED" }).Count
     $invalidKeptCount = @($results | Where-Object { $_.Status -eq "INVALID_KEPT" }).Count
@@ -3246,7 +3273,10 @@ if (-not $SkipPackageMutex) {
 }
 
 $loginJsonProxyModeOverride = [Environment]::GetEnvironmentVariable("CODEX_LOGIN_JSON_PROXY_MODE_OVERRIDE")
-if (-not $SkipEnvFile) { Clear-StandaloneInheritedEnvironment }
+if (-not $SkipEnvFile) {
+    Clear-StandaloneInheritedEnvironment
+    Remove-Item Env:CODEX_LOGIN_JSON_MAX_CREDENTIALS -ErrorAction SilentlyContinue
+}
 Set-PortableEnvironment
 if ($Mode -in @("Check", "Select")) {
     Clear-LoginJsonTempFiles

@@ -22,7 +22,7 @@ TAG = "v0.172.0-portable.4"
 ARCHIVE = "Codex-Portable-" + TAG + "-windows-x64.zip"
 R3_BASE = "4c4b221fa0151ec37d7ed1a8c0e0216a70f0928b"
 R4_BASE = "70807cb328bdf3173c1441c9f9cc62a55fa18688"
-BASE = R4_BASE
+BASE = "1e249dfe4c16e717ebc114d02fb248f0c8fe2363"
 R2 = "5a884575089e5a730abe229cd2588020bb948802"
 MAIN_RETIREMENTS = (
     "d6d2a465c61a851127a3645de6939ebd18acf2d2",
@@ -35,7 +35,7 @@ FIXED_OBJECTS = {
     "tool/bin/rg.exe": "391714d2a8658f6bc5edddc36c55347fce41b580",
     "tool/node/node.exe": "9bc2b5ab4c033292c1c418d727cdd186163a7eac",
     "tool/node/node_modules/npm": "b473eb75c621a74ad8709c91d6c4b2eae5f9ac10",
-    "tool/node/portable-npm.js": "d8e88e44b513ede876e756ec0c96fadcc5885a6c",
+    "tool/node/portable-npm.js": "a15d1106b846c6b67a8c50115c0ba54fb1e7d318",
     "tool/licenses/ripgrep": "1dcd1892fae479c5f9cdbd0dd1409af76d756318",
     "codex-path/rg.exe": "752f2a6f41267511d635499c69e3a081eee674d2",
     "tool/runtime-manifest.json": "c3677d5962ec02f0c6d755d775052d0d907c2a06",
@@ -113,7 +113,7 @@ def approved_release_scope(expected):
     return (os.environ.get("GITHUB_ACTIONS") == "true" and
             os.environ.get("GITHUB_REPOSITORY") == "rileyaaa/Portable" and
             (os.environ.get("GITHUB_REF"), os.environ.get("GITHUB_EVENT_NAME")) in (
-                ("refs/heads/dev/portable-0.172.0-r4-final3", "push"),
+                ("refs/heads/dev/portable-0.172.0-r4-repack6", "push"),
                 ("refs/heads/main", "workflow_dispatch")) and
             os.environ.get("GITHUB_SHA") == expected)
 

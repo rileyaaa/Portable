@@ -28,18 +28,21 @@ $LauncherDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 function Find-CodexPortableRoot {
     param([string]$StartDirectory)
+    # BAT and direct script entry must bind to this exact package, not a parent.
     $current = [System.IO.Path]::GetFullPath($StartDirectory).TrimEnd("\")
-    for ($depth = 0; $depth -lt 6; $depth++) {
-        $codexExe = Join-Path $current "codex.exe"
-        $rootEnv = Join-Path $current "env.ps1"
-        if ((Test-Path -LiteralPath $codexExe -PathType Leaf) -and (Test-Path -LiteralPath $rootEnv -PathType Leaf)) {
-            return $current
-        }
-        $parent = Split-Path -Parent $current
-        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $current) { break }
-        $current = $parent
+    $leaf = [IO.Path]::GetFileName($PSCommandPath)
+    if ((Split-Path -Leaf $current) -eq 'Version_History' -and
+        $leaf -in @('常用模式专用包-run-codex.ps1','YOLO mode专用包-run-codex.ps1')) {
+        $pair = Join-Path $current ($leaf -replace '-run-codex\.ps1$','-env.ps1')
+        if (-not (Test-Path -LiteralPath $pair -PathType Leaf -ErrorAction Stop)) { throw 'Missing paired historical mode configuration.' }
+        $current = Split-Path -Parent $current
     }
-    throw "无法从启动脚本位置定位 Codex Portable 根目录：$StartDirectory"
+    foreach ($marker in @('codex.exe','env.ps1')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $current $marker) -PathType Leaf -ErrorAction Stop)) {
+            throw "Required package marker is missing: $current\$marker"
+        }
+    }
+    return $current
 }
 
 function Get-CodexBrowserLoginFlow {
@@ -110,6 +113,27 @@ if ([string]::IsNullOrWhiteSpace($EnvFile)) {
         $pairedEnvPath = Join-Path $LauncherDir $pairedEnvName
         if (Test-Path -LiteralPath $pairedEnvPath -PathType Leaf) { $EnvFile = $pairedEnvPath }
     }
+}
+
+# Help is a wrapper-owned read-only operation. Recognize it before acquiring
+# the package lock, migrating configuration or touching any authentication.
+$helpArgs = New-Object 'System.Collections.Generic.List[string]'
+$scanHelp = $true
+for ($i = 0; $i -lt $args.Count; $i++) {
+    $a = [string]$args[$i]
+    if ($scanHelp -and $a -eq '--') { $scanHelp = $false }
+    if ($scanHelp -and $a -eq '--portable-auth' -and $i + 1 -lt $args.Count) { $i++; continue }
+    if ($scanHelp -and ($a.StartsWith('--portable-auth=',[StringComparison]::OrdinalIgnoreCase) -or $a -in @('--portable-maintenance','--portable-extensions'))) { continue }
+    [void]$helpArgs.Add($a)
+}
+# Treat only the root logout command as logout, not a value or TUI prompt.
+$helpWords = $helpArgs.ToArray()
+if (($helpWords.Count -ge 2 -and $helpWords[0] -eq 'logout' -and ($helpWords[1] -in @('-h','--help'))) -or
+    ($helpWords.Count -eq 2 -and $helpWords[0] -eq 'help' -and $helpWords[1] -eq 'logout') -or
+    ($helpWords.Count -eq 2 -and $helpWords[0] -in @('-h','--help') -and $helpWords[1] -eq 'logout')) {
+    [Console]::WriteLine('Usage: Codex launcher --portable-auth browser|account_json logout')
+    [Console]::WriteLine('Explicit logout removes the matching portable login snapshot. Use -h or --help for this read-only help.')
+    exit 0
 }
 
 # 同一便携包共享 auth.json、mode 与 config.toml，必须覆盖整个启动器/Codex 生命周期。
@@ -669,19 +693,85 @@ $env:CODEX_SQLITE_HOME = Join-Path $Root "sqlite"
 # config.toml 的安全/Provider 主体完全由本启动器生成。
 # 仅保留用户显式添加的 MCP / Plugin 表；其它旧配置一律不继承，避免旧机器绝对路径、
 # sandbox/approval/provider/features 等高优先级项穿透严格便携边界。
+function ConvertFrom-PortableExtensionTomlResponse {
+    param([AllowNull()][AllowEmptyString()][AllowEmptyCollection()][object]$Response, [int]$ExitCode)
+    if ($ExitCode -ne 0) { throw 'Extension TOML parsing failed; original configuration retained.' }
+    $rows = @($Response)
+    $prefix = 'R4_EXTENSION_OK:'
+    if ($rows.Count -ne 1 -or $rows[0] -isnot [string] -or
+        -not $rows[0].StartsWith($prefix, [StringComparison]::Ordinal)) {
+        throw 'Extension TOML response missing or malformed; original configuration retained.'
+    }
+    $payload = $rows[0].Substring($prefix.Length)
+    # Never send an empty PowerShell value through the .NET base64 binder.
+    if ($payload.Length -eq 0) { return '' }
+    try {
+        $bytes = [Convert]::FromBase64String($payload)
+        if ([Convert]::ToBase64String($bytes) -cne $payload) { throw 'Noncanonical base64 response.' }
+        return (New-Object Text.UTF8Encoding($false,$true)).GetString($bytes)
+    } catch {
+        throw 'Extension TOML response invalid; original configuration retained.'
+    }
+}
+
+function Invoke-PortableExtensionToml {
+    param([AllowEmptyString()][string]$Text, [AllowEmptyCollection()][string[]]$Namespaces, [switch]$ProjectionOnly)
+    $python = Join-Path $Root 'tool\python\python.exe'
+    $helper = Join-Path $Root 'tool\portable-extension-toml.py'
+    Assert-PortableRegularInputFile 'extension parser Python' $python
+    Assert-PortableRegularInputFile 'extension parser helper' $helper
+    foreach ($name in $Namespaces) {
+        if ($name -cnotin @('mcp_servers','plugins')) { throw 'Unexpected extension namespace.' }
+    }
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $python
+    $psi.Arguments = '-I -B "' + $helper + '" ' + $(if ($ProjectionOnly) { '--projection-only ' } else { '' }) + ($Namespaces -join ' ')
+    $psi.WorkingDirectory = $Root
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.EnvironmentVariables.Clear()
+    $win = [Environment]::GetFolderPath('Windows')
+    $psi.EnvironmentVariables['SystemRoot'] = $win
+    $psi.EnvironmentVariables['WINDIR'] = $win
+    foreach ($entry in @(@('HOME','home-runtime'),@('USERPROFILE','home-runtime'),@('APPDATA','appdata'),@('LOCALAPPDATA','localappdata'),@('TEMP','tmp'),@('TMP','tmp'),@('TMPDIR','tmp'))) {
+        $dir = Join-Path $Root $entry[1]
+        Assert-PortablePath 'extension parser environment' $dir
+        $psi.EnvironmentVariables[$entry[0]] = $dir
+    }
+    $process = [Diagnostics.Process]::Start($psi)
+    try {
+        $out = $process.StandardOutput.ReadToEndAsync()
+        $err = $process.StandardError.ReadToEndAsync()
+        $process.StandardInput.WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text)))
+        $process.StandardInput.Close()
+        if (-not $process.WaitForExit(30000)) {
+            $process.Kill()
+            [void]$process.WaitForExit(10000)
+            throw 'Extension parser timed out; original configuration retained.'
+        }
+        $encoded = $out.GetAwaiter().GetResult()
+        [void]$err.GetAwaiter().GetResult()
+        return (ConvertFrom-PortableExtensionTomlResponse -Response $encoded -ExitCode $process.ExitCode)
+    } finally { $process.Dispose() }
+}
+
 function Get-PersistableCodexExtensionToml {
     param(
         [string]$Path,
         [string[]]$AllowedNamespaces = @("mcp_servers", "plugins")
     )
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return "" }
+    if (-not (Test-Path -LiteralPath $Path -ErrorAction Stop)) { return "" }
     Assert-PortableRegularInputFile "extension configuration" $Path
-    try { $text = [System.IO.File]::ReadAllText($Path) } catch { throw "Unable to read extension configuration safely: $Path" }
+    $text = [IO.File]::ReadAllText($Path,(New-Object Text.UTF8Encoding($false,$true)))
+    $canonical = Invoke-PortableExtensionToml -Text $text -Namespaces $AllowedNamespaces
     $allowedNamespaceSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
     foreach ($allowedNamespace in @($AllowedNamespaces)) {
         if (-not [string]::IsNullOrWhiteSpace([string]$allowedNamespace)) { [void]$allowedNamespaceSet.Add([string]$allowedNamespace) }
     }
-    if ([string]::IsNullOrWhiteSpace($text)) { return "" }
+    if ([string]::IsNullOrWhiteSpace($text)) { return $canonical }
 
     $out = New-Object System.Collections.Generic.List[string]
     $keep = $false
@@ -786,8 +876,16 @@ function Get-PersistableCodexExtensionToml {
             $i++
         }
     }
-    if ($out.Count -eq 0) { return "" }
-    return (($out -join [Environment]::NewLine).Trim() + [Environment]::NewLine)
+    if ($out.Count -eq 0) { return $canonical }
+    $candidate = (($out -join [Environment]::NewLine).Trim() + [Environment]::NewLine)
+    # The old lexical extraction may preserve formatting but is never the
+    # authority. Accept it only if a full parse proves exactly the same data
+    # and no unrelated top-level namespace. Otherwise use the checked output.
+    try {
+        $checked = Invoke-PortableExtensionToml -Text $candidate -Namespaces $AllowedNamespaces -ProjectionOnly
+        if ($checked -ceq $canonical) { return $candidate }
+    } catch {}
+    return $canonical
 }
 # A maintenance command must see its complete namespace, not a filtered view.
 function Get-PortableExtensionCommandNamespace {
@@ -835,8 +933,12 @@ function Initialize-PortableExtensionStore {
         # Even an explicitly empty store is authoritative; never resurrect old settings.
         return (Get-PersistableCodexExtensionToml -Path $StorePath)
     }
-    $legacy = Get-PersistableCodexExtensionToml -Path $ConfigPath
-    if ([string]::IsNullOrWhiteSpace($legacy)) { return '' }
+    $recovery = Join-Path (Split-Path -Parent $ConfigPath) 'portable-extensions.legacy.toml'
+    Assert-PortablePath 'unmigrated extension recovery' $recovery
+    $hasRecovery = Test-Path -LiteralPath $recovery -ErrorAction Stop
+    $legacySource = if ($hasRecovery) { $recovery } else { $ConfigPath }
+    $legacy = Get-PersistableCodexExtensionToml -Path $legacySource
+    if (-not $hasRecovery -and [string]::IsNullOrWhiteSpace($legacy)) { return '' }
     $scratch = Join-Path $Root 'tmp'
     Assert-PortablePath 'extension migration scratch' $scratch
     if (-not (Test-Path -LiteralPath $scratch -PathType Container)) { throw 'Extension migration requires the package temporary directory.' }
@@ -862,6 +964,10 @@ function Initialize-PortableExtensionStore {
             Assert-PortableRegularInputFile 'owned extension migration cleanup' $temporary
             [IO.File]::Delete($temporary)
         }
+    }
+    if ($hasRecovery) {
+        Assert-PortableRegularInputFile 'migrated extension recovery' $recovery
+        [IO.File]::Delete($recovery)
     }
     return $legacy
 }
@@ -917,6 +1023,8 @@ $env:NODE_REPL_HISTORY = Join-Path $PortableHome ".node_repl_history"
 $env:YARN_CACHE_FOLDER = Join-Path $PortableCache "yarn"
 $env:PNPM_HOME = Join-Path $PortableCache "pnpm"
 $env:PNPM_STORE_DIR = Join-Path $PortableCache "pnpm-store"
+$env:npm_config_store_dir = $env:PNPM_STORE_DIR
+$env:pnpm_config_store_dir = $env:PNPM_STORE_DIR
 $env:GRADLE_USER_HOME = Join-Path $PortableCache "gradle"
 $env:MAVEN_OPTS = "-Dmaven.repo.local=`"" + (Join-Path $PortableCache "maven") + "`""
 $env:POWERSHELL_TELEMETRY_OPTOUT = "1"
@@ -1188,7 +1296,7 @@ function Get-PortableFixedChildEnvironmentNames {
         "SystemRoot","WINDIR","SystemDrive","ComSpec","PATHEXT","OS","PROCESSOR_ARCHITECTURE","PROCESSOR_IDENTIFIER","NUMBER_OF_PROCESSORS","USERNAME","COMPUTERNAME",
         "PATH","CODEX_HOME","CODEX_SQLITE_HOME","HOME","USERPROFILE","HOMEDRIVE","HOMEPATH","APPDATA","LOCALAPPDATA","PROGRAMDATA","ALLUSERSPROFILE",
         "TEMP","TMP","TMPDIR","XDG_CACHE_HOME","XDG_CONFIG_HOME","XDG_DATA_HOME","XDG_STATE_HOME","PIP_CONFIG_FILE","PIP_CACHE_DIR","PYTHONUSERBASE",
-        "NPM_CONFIG_CACHE","NPM_CONFIG_PREFIX","NPM_CONFIG_GLOBALCONFIG","NPM_CONFIG_USERCONFIG","COREPACK_HOME","NODE_REPL_HISTORY","YARN_CACHE_FOLDER","PNPM_HOME","PNPM_STORE_DIR",
+        "NPM_CONFIG_CACHE","NPM_CONFIG_PREFIX","NPM_CONFIG_GLOBALCONFIG","NPM_CONFIG_USERCONFIG","COREPACK_HOME","NODE_REPL_HISTORY","YARN_CACHE_FOLDER","PNPM_HOME","PNPM_STORE_DIR","npm_config_store_dir","pnpm_config_store_dir",
         "GRADLE_USER_HOME","MAVEN_OPTS","POWERSHELL_TELEMETRY_OPTOUT","PSModuleAnalysisCachePath","PSModulePath",
         "PYTHONPYCACHEPREFIX","PYTHONDONTWRITEBYTECODE","PYTHONNOUSERSITE","GIT_CONFIG_NOSYSTEM","CODEX_INSTALL_DIR","CODEX_PYTHON",
         "ANDROID_HOME","ANDROID_SDK_ROOT","ANDROID_USER_HOME","ANDROID_SDK_HOME","JAVA_HOME","ADB_VENDOR_KEYS","APKTOOL_FRAMEWORK_DIR","FRIDA_CACHE_DIR","MITMPROXY_HOME","APPIUM_HOME",
@@ -1199,6 +1307,8 @@ function Get-PortableFixedChildEnvironmentNames {
 function Clear-UnconfiguredPortableEnvironment {
     $allowed = @(Get-PortableFixedChildEnvironmentNames)
     foreach ($entry in @(Get-ChildItem Env:)) {
+        # The process policy belongs to this WinPS launcher, not its children.
+        if ($PSVersionTable.PSEdition -eq 'Desktop' -and $entry.Name -ieq 'PSExecutionPolicyPreference') { continue }
         if ($entry.Name -notin $allowed) {
             Remove-Item ("Env:" + $entry.Name) -ErrorAction Stop
         }
@@ -1268,6 +1378,8 @@ function Reset-PortableInvariantEnvironment {
     $env:YARN_CACHE_FOLDER = Join-Path $PortableCache "yarn"
     $env:PNPM_HOME = Join-Path $PortableCache "pnpm"
     $env:PNPM_STORE_DIR = Join-Path $PortableCache "pnpm-store"
+    $env:npm_config_store_dir = $env:PNPM_STORE_DIR
+    $env:pnpm_config_store_dir = $env:PNPM_STORE_DIR
     $env:GRADLE_USER_HOME = Join-Path $PortableCache "gradle"
     $env:MAVEN_OPTS = "-Dmaven.repo.local=`"" + (Join-Path $PortableCache "maven") + "`""
     $env:POWERSHELL_TELEMETRY_OPTOUT = "1"
@@ -1400,7 +1512,7 @@ foreach ($portableName in @(
     "CODEX_HOME", "CODEX_SQLITE_HOME", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE",
     "TEMP", "TMP", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
     "PIP_CACHE_DIR", "PYTHONUSERBASE", "NPM_CONFIG_CACHE", "NPM_CONFIG_PREFIX", "NPM_CONFIG_GLOBALCONFIG", "NPM_CONFIG_USERCONFIG", "COREPACK_HOME", "NODE_REPL_HISTORY",
-    "YARN_CACHE_FOLDER", "PNPM_HOME", "PNPM_STORE_DIR",
+    "YARN_CACHE_FOLDER", "PNPM_HOME", "PNPM_STORE_DIR", "npm_config_store_dir", "pnpm_config_store_dir",
     "GRADLE_USER_HOME",
     "PYTHONPYCACHEPREFIX", "PSModuleAnalysisCachePath", "CODEX_INSTALL_DIR",
     "ANDROID_HOME", "ANDROID_SDK_ROOT", "ANDROID_USER_HOME", "ANDROID_SDK_HOME", "JAVA_HOME", "ADB_VENDOR_KEYS",
@@ -1763,6 +1875,8 @@ if (-not $PortableMaintenanceMode) {
     $env:NODE_REPL_HISTORY = Join-Path $PortableSessionState "node-repl-history"
     $env:YARN_CACHE_FOLDER = Join-Path $PortableSessionState "yarn"
     $env:PNPM_STORE_DIR = Join-Path $PortableSessionState "pnpm-store"
+    $env:npm_config_store_dir = $env:PNPM_STORE_DIR
+    $env:pnpm_config_store_dir = $env:PNPM_STORE_DIR
     $env:GRADLE_USER_HOME = Join-Path $PortableSessionState "gradle"
     $env:MAVEN_OPTS = "-Dmaven.repo.local=`"" + (Join-Path $PortableSessionState "maven") + "`""
     $env:PSModuleAnalysisCachePath = Join-Path $PortableSessionState "powershell\ModuleAnalysisCache"
@@ -2104,6 +2218,8 @@ function Set-CodexChildPortableEnvironment {
     # present now is package/dynamic state. Arbitrary host variables are not inherited.
     Get-ChildItem Env: | Where-Object { $_.Name -match '^(?i:CODEX_|OPENAI_)' } | ForEach-Object { [void]$names.Add($_.Name) }
     foreach ($name in $names) {
+        # Explicit exclusion also covers configured HTTP-header env names.
+        if ($name -ieq 'PSExecutionPolicyPreference') { continue }
         # PS5.1 inserts its AllUsers paths when startup input contains PSHOME.
         # The running launcher can use its own shipped modules; a child must
         # select its own engine modules, not inherit the launcher's PSHOME.
@@ -2359,11 +2475,19 @@ if ($ShowStartupMenu) {
         Remove-Item -LiteralPath $LoginResultPath -ErrorAction SilentlyContinue
         $loginMutexBypassToken = ([Guid]::NewGuid().ToString("N") + [Guid]::NewGuid().ToString("N"))
         $loginMutexTokenName = "CODEX_PORTABLE_INTERNAL_LOGIN_MUTEX_TOKEN"
+        $loginParentEnvironment = [Environment]::GetEnvironmentVariables([EnvironmentVariableTarget]::Process)
         [Environment]::SetEnvironmentVariable($loginMutexTokenName, $loginMutexBypassToken, [EnvironmentVariableTarget]::Process)
         try {
             & $LoginJsonScript -Mode Select -ResultPath $LoginResultPath -SkipEnvFile -NoProxyPrompt -SkipPackageMutex -PackageMutexBypassToken $loginMutexBypassToken
         } finally {
-            Remove-Item ("Env:" + $loginMutexTokenName) -ErrorAction SilentlyContinue
+            foreach ($name in @([Environment]::GetEnvironmentVariables([EnvironmentVariableTarget]::Process).Keys)) {
+                if (-not $loginParentEnvironment.Contains($name)) {
+                    [Environment]::SetEnvironmentVariable([string]$name, $null, [EnvironmentVariableTarget]::Process)
+                }
+            }
+            foreach ($name in $loginParentEnvironment.Keys) {
+                [Environment]::SetEnvironmentVariable([string]$name, [string]$loginParentEnvironment[$name], [EnvironmentVariableTarget]::Process)
+            }
         }
         if (-not (Test-Path -LiteralPath $LoginResultPath)) {
             Write-Host "账号 JSON 登录未返回选择结果：$LoginResultPath" -ForegroundColor Red
@@ -3569,6 +3693,8 @@ Append-TomlSet $Builder "NODE_REPL_HISTORY" $env:NODE_REPL_HISTORY
 Append-TomlSet $Builder "YARN_CACHE_FOLDER" $env:YARN_CACHE_FOLDER
 Append-TomlSet $Builder "PNPM_HOME" $env:PNPM_HOME
 Append-TomlSet $Builder "PNPM_STORE_DIR" $env:PNPM_STORE_DIR
+Append-TomlSet $Builder "npm_config_store_dir" $env:npm_config_store_dir
+Append-TomlSet $Builder "pnpm_config_store_dir" $env:pnpm_config_store_dir
 Append-TomlSet $Builder "GRADLE_USER_HOME" $env:GRADLE_USER_HOME
 Append-TomlSet $Builder "MAVEN_OPTS" $env:MAVEN_OPTS
 Append-TomlSet $Builder "POWERSHELL_TELEMETRY_OPTOUT" $env:POWERSHELL_TELEMETRY_OPTOUT
@@ -3733,7 +3859,7 @@ function Save-PortableLifecycleAuthSnapshots {
     foreach ($mode in @('account_json','browser')) {
         if (($mode -eq 'account_json' -and -not $AccountJson) -or ($mode -eq 'browser' -and -not $Browser)) { continue }
         try {
-            if (-not (Test-CodexLogoutBlocked $mode) -and (Test-CodexAuthFile $ActivePath -RequireChatGpt)) {
+            if (-not (Test-CodexLogoutBlocked $mode)) {
                 $destination = if ($mode -eq 'account_json') { $AccountPath } else { $BrowserPath }
                 Copy-CodexAuthAtomic -Source $ActivePath -Destination $destination
             }

@@ -112,6 +112,25 @@ function Test-R4Cleanup {
     $work = Join-Path $package 'work/project.txt'
     $cache = Join-Path $package 'cache/residue.txt'
     $workHash = (Get-FileHash -LiteralPath $work).Hash
+    # Actual cleaner: persistent .npmrc and model instruction references must
+    # survive even when the parent directory has no .keep. Legacy config is
+    # retained byte-for-byte before bootstrap replacement.
+    foreach ($leaf in @('home','home-runtime','cache/npm','cache/owned-nested')) {
+        [void](New-AutomationDirectory -Root $package -Path (Join-Path $package $leaf))
+    }
+    $persisted = @('home/gpt5.5-unrestricted.md','home-runtime/.npmrc','cache/npm/global.npmrc','cache/owned-nested/instructions.md')
+    foreach ($leaf in $persisted) { [IO.File]::WriteAllText((Join-Path $package $leaf),('synthetic:'+$leaf),$utf8) }
+    [IO.File]::WriteAllText((Join-Path $package 'env.local.ps1'), '$env:CODEX_MODEL_INSTRUCTIONS_FILE = ''../cache/owned-nested/instructions.md''',$utf8)
+    $legacy = "[mcp_servers.synthetic]`ncommand = 'never-executed'`n"
+    [IO.File]::WriteAllText((Join-Path $package 'home/config.toml'),$legacy,$utf8)
+    $null = Invoke-R4Bat $package '清理缓存.bat' '-Yes'
+    foreach ($leaf in $persisted) {
+        Assert-R4 ([IO.File]::ReadAllText((Join-Path $package $leaf)) -ceq ('synthetic:'+$leaf)) ('persistent configuration lost: '+$leaf)
+    }
+    Assert-R4 ([IO.File]::ReadAllText((Join-Path $package 'home/portable-extensions.legacy.toml')) -ceq $legacy) 'legacy extension source lost before migration'
+    Assert-R4 ([IO.File]::ReadAllText((Join-Path $package 'home/config.toml')) -match 'sandbox_mode = "read-only"') 'safe bootstrap not restored'
+    # Restore the original cache-residue fixture for the existing assertion.
+    [IO.File]::WriteAllText($cache,'synthetic cache',$utf8)
     $null = Invoke-R4Bat $package '清理缓存.bat' '-PreserveSkills -Yes'
     Assert-R4 ([IO.File]::Exists($work) -and -not [IO.File]::Exists($cache) -and (Get-FileHash -LiteralPath $work).Hash -ceq $workHash) 'PreserveSkills authorized unrelated work deletion'
     $null = Invoke-R4Bat $package '清理缓存.bat' '-CleanAll -PreserveWork -Yes'
@@ -351,7 +370,7 @@ function Invoke-JsonHttpAttempt {
     }
     Assert-R4 (@(Get-ChildItem -LiteralPath $login -Force | Where-Object { $_.Name -like '.codex-csv-*' -or $_.Name -like '*.partial' }).Count -eq 0) 'completed report leaked partial or atomic staging files'
     $cache = [IO.File]::ReadAllText((Join-Path $login 'login_json_report.cache.json')) | ConvertFrom-Json
-    Assert-R4 ($cache.cache_version -eq 5 -and $cache.scan_limit -eq 0 -and $cache.credential_limit -eq 0 -and
+    Assert-R4 ($cache.cache_version -eq 5 -and $cache.complete -eq $true -and $cache.scan_limit -eq 0 -and $cache.credential_limit -eq 0 -and
         @($cache.files).Count -eq 8 -and @($cache.results).Count -eq 10) 'final cache scope does not match rescan'
     $seen = @{}
     foreach ($record in $cache.results) {
@@ -414,6 +433,10 @@ function Test-R4CacheAndIdentity {
     try {
         $env:CODEX_MODEL='synthetic-model'
         [void](Write-Report -Results @($valid) -ClientVersion 'synthetic' -TotalFiles 1)
+        Assert-R4 ($null -eq (Read-CsvReportCache)) 'sampled legacy CSV must not be reused'
+        $other = New-ScanResult -Path $path -Entry $entries[0]
+        $other.Status = 'INVALID_KEPT'
+        [void](Write-Report -Results @($valid,$other) -ClientVersion 'synthetic' -TotalFiles 1)
         Assert-R4 (@(Read-CsvReportCache).Count -eq 1 -and $null -ne (Read-CsvReportCache)) 'valid legacy CSV control'
         [void](Write-Report -Results @($valid,$row) -ClientVersion 'synthetic' -TotalFiles 1)
         Assert-R4 ($null -eq (Read-CsvReportCache)) 'retained-error CSV must not bypass rescan'

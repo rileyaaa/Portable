@@ -109,7 +109,8 @@ def response_item(body, url):
                 {"type": "output_text", "text": "native-browser-mcp-ok", "annotations": []}]}
 
 
-def provider(url, model="gpt-6-sol", handler=response_item, expected_headers=None, forbidden_headers=()):
+def provider(url, model="gpt-6-sol", handler=response_item, expected_headers=None, forbidden_headers=(), *, max_requests=2):
+    assert type(max_requests) is int and (2 <= max_requests <= 7 or max_requests == 13), "Invalid synthetic model request budget"
     class Provider(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -137,7 +138,7 @@ def provider(url, model="gpt-6-sol", handler=response_item, expected_headers=Non
                 body = json.loads(raw)
                 assert body.get("model") == model
                 MODEL_REQUESTS.append(body)
-                assert len(MODEL_REQUESTS) <= 2, "Unexpected additional model turn"
+                assert len(MODEL_REQUESTS) <= max_requests, "Unexpected additional model turn"
                 item = handler(body, url)
                 ident = "resp_synthetic_" + str(len(MODEL_REQUESTS))
                 response = {"id": ident, "object": "response", "status": "completed",
@@ -177,8 +178,14 @@ def main():
         bat_name = "\u542f\u52a8Codex.bat"
         for relative in ("env.ps1", "run-codex.ps1", bat_name, "tool/runtime-manifest.json",
                          "tool/portable-process.ps1", "tool/node/node.exe",
+                         "tool/portable-extension-toml.py",
                          "tool/automation", "b01", *manifest["files"]):
             copy_input(relative, fixture)
+        # Copy the actual embedded interpreter needed to read the existing sidecar.
+        for source in sorted((ROOT / "tool/python").iterdir()):
+            ordinary(source)
+            if source.is_file():
+                copy_input(source.relative_to(ROOT).as_posix(), fixture)
         (fixture / "codex-resources").mkdir()
         with serving(NativePage) as page_port, serving(provider(
                 f"http://127.0.0.1:{page_port}/",

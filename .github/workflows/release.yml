@@ -2,7 +2,7 @@ name: Verified one-time Codex Portable 0.172.0 r4 release
 
 on:
   push:
-    branches: ['dev/portable-0.172.0-r4-final3']
+    branches: ['dev/portable-0.172.0-r4-repack6']
   workflow_dispatch:
     inputs:
       release_tag:
@@ -58,16 +58,16 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git ls-remote origin refs/tags/v0.172.0-portable.3 | cut -f1)" = '70807cb328bdf3173c1441c9f9cc62a55fa18688'
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            test "$GITHUB_REF" = 'refs/heads/dev/portable-0.172.0-r4-final3'
-            test "$(git ls-remote origin refs/heads/main | cut -f1)" = '70807cb328bdf3173c1441c9f9cc62a55fa18688'
-            test "$(git ls-remote origin refs/heads/dev/portable-0.172.0-r4-final3 | cut -f1)" = "$GITHUB_SHA"
+            test "$GITHUB_REF" = 'refs/heads/dev/portable-0.172.0-r4-repack6'
+            test "$(git ls-remote origin refs/heads/main | cut -f1)" = '1e249dfe4c16e717ebc114d02fb248f0c8fe2363'
+            test "$(git ls-remote origin refs/heads/dev/portable-0.172.0-r4-repack6 | cut -f1)" = "$GITHUB_SHA"
             echo "RELEASE_MODE=NO_PUBLISH_R4_INTEGRATION"
           elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             test "$GITHUB_REF" = 'refs/heads/main'
             test "$INPUT_TAG" = 'v0.172.0-portable.4'
             test "$APPROVED_SOURCE" = "$GITHUB_SHA"
             test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-            test "$(git ls-remote origin refs/heads/dev/portable-0.172.0-r4-final3 | cut -f1)" = "$GITHUB_SHA"
+            test "$(git ls-remote origin refs/heads/dev/portable-0.172.0-r4-repack6 | cut -f1)" = "$GITHUB_SHA"
           else
             exit 3
           fi
@@ -149,7 +149,7 @@ jobs:
       - name: Existing source regressions and packaging preflight
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($pattern in @('test_runtime_package.py','test_release_package.py','test_portable_ssh.py','test_python_runtime_dependencies.py','test_mode_copies.py')) {
+          foreach ($pattern in @('test_runtime_package.py','test_release_package.py','test_portable_ssh.py','test_python_runtime_dependencies.py','test_mode_copies.py','test_portable_extension_toml.py')) {
             & .\tool\python\python.exe -B .\tests\run_discovered.py $pattern
             if ($LASTEXITCODE -ne 0) { throw "Regression failed: $pattern" }
           }
@@ -182,6 +182,19 @@ jobs:
           # still required again from the independently verified relocated ZIP.
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\test_launcher_smoke.ps1 -BatPreflightOnly
           if ($LASTEXITCODE -ne 0) { throw 'Early native BAT stdin or preflight regression failed' }
+      - name: Additional approved native regressions before packaging
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($test in @('test_extension_migration.ps1','test_extension_persistence.ps1','test_npm_entrypoints.ps1')) {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PWD ('tests/' + $test))
+            if ($LASTEXITCODE -ne 0) { throw "Repack native regression failed: $test" }
+          }
+          & .\tool\node\node.exe --test .\tests\test_portable_npm.js
+          if ($LASTEXITCODE -ne 0) { throw 'Fixed npm configuration regression failed; no ZIP build' }
+          & .\tool\python\python.exe -I -B .\tests\check_r4_launcher_policy.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Native policy observation negative controls failed' }
+          & .\tool\python\python.exe -I -B .\tests\check_r4_launcher_policy.py
+          if ($LASTEXITCODE -ne 0) { throw 'Real BAT/launcher/Codex policy regression failed; no ZIP build' }
       - name: Build the new ZIP and verify every actual member, size and digest
         id: package
         run: |
@@ -373,8 +386,8 @@ jobs:
           $tag = $env:RELEASE_TAG
           $remoteHead = (& git ls-remote origin refs/heads/main) -join [Environment]::NewLine
           if ($LASTEXITCODE -ne 0 -or -not $remoteHead.StartsWith($env:VERIFIED_SHA + [char]9)) { throw 'Remote main moved after Windows validation' }
-          $integrationHead = (& git ls-remote origin refs/heads/dev/portable-0.172.0-r4-final3) -join [Environment]::NewLine
-          if ($LASTEXITCODE -ne 0 -or $integrationHead -cne ($env:VERIFIED_SHA + [char]9 + 'refs/heads/dev/portable-0.172.0-r4-final3')) { throw 'Approved integration changed after Windows validation; no draft' }
+          $integrationHead = (& git ls-remote origin refs/heads/dev/portable-0.172.0-r4-repack6) -join [Environment]::NewLine
+          if ($LASTEXITCODE -ne 0 -or $integrationHead -cne ($env:VERIFIED_SHA + [char]9 + 'refs/heads/dev/portable-0.172.0-r4-repack6')) { throw 'Approved integration changed after Windows validation; no draft' }
           $present = (& git ls-remote --tags origin "refs/tags/$tag") -join [Environment]::NewLine
           if ($LASTEXITCODE -ne 0 -or $present) { throw 'Tag exists or cannot be safely checked; no overwrite' }
           $releaseUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/$tag"
@@ -510,8 +523,8 @@ jobs:
           }
           $currentHead = (& git ls-remote origin refs/heads/main) -join [Environment]::NewLine
           if ($LASTEXITCODE -ne 0 -or $currentHead -cne ($env:VERIFIED_SHA + [char]9 + 'refs/heads/main')) { throw 'Main changed; leave draft' }
-          $integrationHead = (& git ls-remote origin refs/heads/dev/portable-0.172.0-r4-final3) -join [Environment]::NewLine
-          if ($LASTEXITCODE -ne 0 -or $integrationHead -cne ($env:VERIFIED_SHA + [char]9 + 'refs/heads/dev/portable-0.172.0-r4-final3')) { throw 'Approved integration changed; leave draft' }
+          $integrationHead = (& git ls-remote origin refs/heads/dev/portable-0.172.0-r4-repack6) -join [Environment]::NewLine
+          if ($LASTEXITCODE -ne 0 -or $integrationHead -cne ($env:VERIFIED_SHA + [char]9 + 'refs/heads/dev/portable-0.172.0-r4-repack6')) { throw 'Approved integration changed; leave draft' }
           $expectedTagRef = $env:VERIFIED_SHA + [char]9 + "refs/tags/$tag"
           $tagBeforePublish = (& git ls-remote --tags origin "refs/tags/$tag") -join [Environment]::NewLine
           if ($LASTEXITCODE -ne 0 -or ($tagBeforePublish -and $tagBeforePublish -cne $expectedTagRef)) { throw 'Tag changed before publication; leave draft' }

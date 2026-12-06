@@ -6,7 +6,7 @@ $LauncherPath = Join-Path $SourceRoot 'run-codex.ps1'
 $Tokens = $null; $Errors = $null
 $Ast = [Management.Automation.Language.Parser]::ParseFile($LauncherPath, [ref]$Tokens, [ref]$Errors)
 if ($Errors.Count) { throw 'Launcher must parse before persistence testing.' }
-foreach ($Name in @('Get-PersistableCodexExtensionToml', 'Get-PortableExtensionCommandNamespace',
+foreach ($Name in @('ConvertFrom-PortableExtensionTomlResponse','Get-PersistableCodexExtensionToml', 'Get-PortableExtensionCommandNamespace',
         'Save-PortableExtensionCommandResult', 'Test-AndNormalizeCodexCliArgs')) {
     $Defs = @($Ast.FindAll({ param($Node) $Node -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) | Where-Object { $_.Name -ceq $Name })
     if ($Defs.Count -ne 1) { throw ('Expected one production function: ' + $Name) }
@@ -26,6 +26,19 @@ $ConfigPath = Join-Path $Fixture 'generated.toml'
 $ExtensionStorePath = Join-Path $Fixture 'saved.toml'
 # Only path/atomic-IO boundaries are substituted; the production transformation,
 # CLI parser and lifecycle condition are exercised directly on owned text files.
+# Keep the exact production PowerShell projection function, but use the actual
+# source-root Python in the isolated fixture (the fixture intentionally has no runtime).
+function Invoke-PortableExtensionToml {
+    param([AllowEmptyString()][string]$Text, [AllowEmptyCollection()][string[]]$Namespaces, [switch]$ProjectionOnly)
+    $python = Join-Path $SourceRoot 'tool/python/python.exe'
+    $helper = Join-Path $SourceRoot 'tool/portable-extension-toml.py'
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))
+    $options = @($Namespaces)
+    if ($ProjectionOnly) { $options = @('--projection-only') + $options }
+    $result = @($encoded | & $python -I -B $helper @options)
+    $exitCode = $LASTEXITCODE
+    return (ConvertFrom-PortableExtensionTomlResponse -Response $result -ExitCode $exitCode)
+}
 function Assert-PortableRegularInputFile($Label, $Path) {
     if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Path)) -cne $Fixture) { throw 'Non-fixture path access.' }
     $Item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue

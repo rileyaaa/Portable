@@ -6,8 +6,44 @@ set "ERRORLEVEL="
 chcp 65001 >nul
 title AI API Model Fetcher
 set "AI_MODELS_OUTDIR=%~dp0"
-set "AI_MODELS_B64=%TEMP%\ai_models_%RANDOM%_%RANDOM%.b64"
-set "AI_MODELS_PS1=%TEMP%\ai_models_%RANDOM%_%RANDOM%.ps1"
+rem Bind to the package enclosing this historical first-party entry.
+for %%A in ("%~dp0..") do set "AI_MODELS_ROOT=%%~fA"
+set "CODEX_REPARSE_TARGET=%~dp0."
+call :RejectReparse
+if errorlevel 1 exit /b 3
+if not exist "%AI_MODELS_ROOT%\codex.exe" exit /b 3
+if not exist "%AI_MODELS_ROOT%\env.ps1" exit /b 3
+set "AI_MODELS_TMP=%AI_MODELS_ROOT%\tmp"
+if exist "%AI_MODELS_TMP%" (
+  set "CODEX_REPARSE_TARGET=%AI_MODELS_TMP%"
+  call :RejectReparse
+  if errorlevel 1 exit /b 3
+) else (
+  mkdir "%AI_MODELS_TMP%" || exit /b 3
+)
+set "CODEX_REPARSE_TARGET=%AI_MODELS_TMP%"
+call :RejectReparse
+if errorlevel 1 exit /b 3
+rem MD without -Force must create the unique directory, not adopt an existing one.
+set "AI_MODELS_SCRATCH=%AI_MODELS_TMP%\ai-models-%RANDOM%-%RANDOM%-%RANDOM%"
+if exist "%AI_MODELS_SCRATCH%" exit /b 3
+mkdir "%AI_MODELS_SCRATCH%" || exit /b 3
+set "CODEX_REPARSE_TARGET=%AI_MODELS_SCRATCH%"
+call :RejectReparse
+if errorlevel 1 exit /b 3
+set "HOME=%AI_MODELS_SCRATCH%"
+set "USERPROFILE=%AI_MODELS_SCRATCH%"
+set "APPDATA=%AI_MODELS_SCRATCH%"
+set "LOCALAPPDATA=%AI_MODELS_SCRATCH%"
+set "PROGRAMDATA=%AI_MODELS_SCRATCH%"
+set "ALLUSERSPROFILE=%AI_MODELS_SCRATCH%"
+set "TEMP=%AI_MODELS_SCRATCH%"
+set "TMP=%AI_MODELS_SCRATCH%"
+set "TMPDIR=%AI_MODELS_SCRATCH%"
+set "PSModuleAnalysisCachePath=NUL"
+set "POWERSHELL_TELEMETRY_OPTOUT=1"
+set "AI_MODELS_B64=%AI_MODELS_SCRATCH%\models.b64"
+set "AI_MODELS_PS1=%AI_MODELS_SCRATCH%\models.ps1"
 > "%AI_MODELS_B64%" echo CgAkAEUAcgByAG8AcgBBAGMAdABpAG8AbgBQAHIAZQBmAGUAcgBlAG4AYwBlACAAPQAgACcAUwB0AG8AcAAnAAoAdAByAHkAIAB7AAoAIAAgACAAIABbAEMA
 >> "%AI_MODELS_B64%" echo bwBuAHMAbwBsAGUAXQA6ADoATwB1AHQAcAB1AHQARQBuAGMAbwBkAGkAbgBnACAAPQAgAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABTAHkAcwB0AGUAbQAuAFQA
 >> "%AI_MODELS_B64%" echo ZQB4AHQALgBVAFQARgA4AEUAbgBjAG8AZABpAG4AZwAoACQAZgBhAGwAcwBlACkACgAgACAAIAAgAFsAQwBvAG4AcwBvAGwAZQBdADoAOgBJAG4AcAB1AHQA
@@ -314,9 +350,38 @@ set "AI_MODELS_PS1=%TEMP%\ai_models_%RANDOM%_%RANDOM%.ps1"
 set "AI_MODELS_RC=%ERRORLEVEL%"
 del "%AI_MODELS_B64%" >nul 2>&1
 del "%AI_MODELS_PS1%" >nul 2>&1
+rd "%AI_MODELS_SCRATCH%" >nul 2>&1
+if exist "%AI_MODELS_SCRATCH%" set "AI_MODELS_RC=1"
 if not "%AI_MODELS_RC%"=="0" (
   echo.
   echo Model fetch failed. See the preceding error.
   pause
 )
 exit /b %AI_MODELS_RC%
+:RejectReparse
+setlocal DisableDelayedExpansion
+rem Check the target and every ancestor before any package directory is created.
+set "CODEX_REPARSE_CURSOR="
+for %%A in ("%CODEX_REPARSE_TARGET%") do set "CODEX_REPARSE_CURSOR=%%~fA"
+if not defined CODEX_REPARSE_CURSOR goto RejectReparseUnsafe
+set "CODEX_REPARSE_LEAF=1"
+:RejectReparseNext
+set "CODEX_REPARSE_ATTR="
+for %%A in ("%CODEX_REPARSE_CURSOR%") do set "CODEX_REPARSE_ATTR=%%~aA"
+if not defined CODEX_REPARSE_ATTR goto RejectReparseUnsafe
+if /i not "%CODEX_REPARSE_ATTR:l=%"=="%CODEX_REPARSE_ATTR%" goto RejectReparseUnsafe
+if /i not "%CODEX_REPARSE_ATTR:~0,1%"=="d" if not "%CODEX_REPARSE_ATTR:~0,1%"=="-" goto RejectReparseUnsafe
+if not defined CODEX_REPARSE_LEAF if /i not "%CODEX_REPARSE_ATTR:~0,1%"=="d" goto RejectReparseUnsafe
+set "CODEX_REPARSE_PARENT="
+for %%A in ("%CODEX_REPARSE_CURSOR%") do for %%B in ("%%~dpA.") do set "CODEX_REPARSE_PARENT=%%~fB"
+if not defined CODEX_REPARSE_PARENT goto RejectReparseUnsafe
+if /i "%CODEX_REPARSE_PARENT%"=="%CODEX_REPARSE_CURSOR%" goto RejectReparseSafe
+set "CODEX_REPARSE_CURSOR=%CODEX_REPARSE_PARENT%"
+set "CODEX_REPARSE_LEAF="
+goto RejectReparseNext
+:RejectReparseUnsafe
+endlocal
+exit /b 1
+:RejectReparseSafe
+endlocal
+exit /b 0

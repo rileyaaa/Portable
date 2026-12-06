@@ -98,8 +98,12 @@ try {
     }
     [Console]::WriteLine(('PS7_GUARDED_FIRST_COMMAND=READY raw_extra={0}' -f $extra))
     $stage = 'task'
+    $global:LASTEXITCODE = 0
     & $env:PORTABLE_PS7_TASK
-    if (-not $?) { exit 1 }
+    $taskSucceeded = $?
+    $taskExitCode = $LASTEXITCODE
+    if ($taskExitCode -ne 0) { exit $taskExitCode }
+    if (-not $taskSucceeded) { exit 1 }
     exit 0
 } catch {
     [Console]::Error.WriteLine('PS7_GUARDED_TASK=FAILED stage=' + $stage)

@@ -62,7 +62,7 @@ try {
     $env:VERIFIED_DRAFT_ID = '123'
     foreach ($case in @(
         @{Key='GITHUB_REF'; Value='refs/heads/integrate/r3-clean'},
-        @{Key='GITHUB_REF'; Value='refs/heads/dev/portable-0.172.0-r4-final3'},
+        @{Key='GITHUB_REF'; Value='refs/heads/dev/portable-0.172.0-r4-repack6'},
         @{Key='GITHUB_EVENT_NAME'; Value='push'},
         @{Key='PUBLISH_AUTHORIZED'; Value='false'},
         @{Key='RELEASE_TAG'; Value='v0.172.0-portable.3'},
