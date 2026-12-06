@@ -1,8 +1,6 @@
 name: Verified one-time Codex Portable 0.172.0 r4 release
 
 on:
-  push:
-    branches: ['dev/portable-0.172.0-r4-repack6']
   workflow_dispatch:
     inputs:
       release_tag:
