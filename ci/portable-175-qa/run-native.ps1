@@ -11,11 +11,34 @@ function Invoke-QA([string]$Name,[string]$Exe,[string[]]$Arguments) {
     $script:results[$Name] = [int]$LASTEXITCODE
 }
 $positive = Join-Path $Package 'tmp\qa-trace-owned-write.txt'
-Invoke-QA 'package-native-python-and-trace-positive' $py @('-I','-B','-c',
-    'from pathlib import Path; import sys; p=Path(sys.argv[1]); p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(b"package-owned synthetic trace control")',
-    $positive)
+# Windows PowerShell 5.1 native marshalling can strip inline Python's quotes.
+$positiveScript = Join-Path $Package 'tests\qa-trace-write-positive.py'
+if (Test-Path -LiteralPath $positiveScript) { throw 'Trace witness script unexpectedly exists.' }
+[IO.File]::WriteAllText($positiveScript,@'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_bytes(b"package-owned synthetic trace control")
+'@,[Text.Encoding]::ASCII)
+Invoke-QA 'package-native-python-and-trace-positive' $py @('-I','-B',$positiveScript,$positive)
 if (-not (Test-Path -LiteralPath $positive -PathType Leaf)) { throw 'Positive trace witness file was not produced.' }
-Invoke-QA 'normal-bat-with-native-cli' $env:ComSpec @('/d','/s','/c',('""'+$bat+'" --portable-auth api --version"'))
+# Pass the intentional cmd.exe quoting unchanged for the space/non-ASCII package root.
+$batStart = New-Object Diagnostics.ProcessStartInfo
+$batStart.FileName = $env:ComSpec
+$batStart.Arguments = '/d /s /c ""'+$bat+'" --portable-auth=api --version"'
+$batStart.UseShellExecute = $false
+$batStart.WorkingDirectory = $Package
+$batStart.RedirectStandardOutput = $true
+$batStart.RedirectStandardError = $true
+$batProcess = [Diagnostics.Process]::Start($batStart)
+$batStdout = $batProcess.StandardOutput.ReadToEndAsync()
+$batStderr = $batProcess.StandardError.ReadToEndAsync()
+if (-not $batProcess.WaitForExit(45000)) { throw 'Native version witness timed out.' }
+$batLine = $batStdout.GetAwaiter().GetResult()
+$null = $batStderr.GetAwaiter().GetResult()
+$results['normal-bat-with-native-cli'] = if ($batProcess.ExitCode -eq 0 -and
+    $batLine -match '(?m)^codex-cli 0\.175\.0\s*$') { 0 } else { 1 }
 Invoke-QA 'actual-packaged-cli-surface' $py @('-I','-B','tests/tool-surface.py')
 Invoke-QA 'real-local-native-resume' $py @('-I','-B','tests/resume-probe.py')
 Invoke-QA 'real-packaged-httpx-loopback' $py @('-I','-B','tests/check_release_httpx_cli.py')

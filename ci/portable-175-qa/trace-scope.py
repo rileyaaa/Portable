@@ -24,7 +24,10 @@ def observed_windows_candidates(rows, pid, root):
     selected=set()
     seeded=False
     subdirs=("system32","syswow64","winsxs","microsoft.net")
-    known_tools={"cmd.exe","powershell.exe","conhost.exe","csc.exe","werfault.exe"}
+    # Existing fixture code explicitly invokes these two Windows tools for
+    # synthetic extraction ACL observation or a timed-out test child only.
+    known_tools={"cmd.exe","powershell.exe","conhost.exe","csc.exe","werfault.exe",
+                 "icacls.exe","taskkill.exe"}
     for row in rows:
         p=int(row["PID"])
         op=row["Operation"]
