@@ -1,19 +1,19 @@
-name: Portable Windows ETW fixture-only calibration v4 (one run)
+name: Portable Windows official typed ETW fixture-only (one run)
 on:
   push:
     branches: [main]
-    paths: ['ci/portable-etw-pilot-v4/calibrate-fixture-once-v4']
+    paths: ['ci/portable-official-typed-fixture-v1/calibrate-official-typed-fixture-once-v1']
 permissions: {}
 concurrency:
-  group: portable-etw-fixture-once-v4
+  group: portable-official-typed-fixture-once-v1
   cancel-in-progress: false
 jobs:
   fixture:
     if: github.repository == 'rileyaaa/Portable' && github.repository_id == '1426337408' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.forced == false && github.run_attempt == '1'
     runs-on: windows-2022
-    timeout-minutes: 4
+    timeout-minutes: 16
     steps:
-      - name: Verify exact pilot inputs and run only the synthetic ETW fixture
+      - name: Verify Microsoft inputs, build and run only the synthetic fixture
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -35,131 +35,280 @@ jobs:
             $check = [IO.Path]::GetDirectoryName($check)
           }
           @'
-          import hashlib, json, os, re, stat, struct, subprocess, sys
+          # This source is embedded verbatim in the one marker-gated workflow.
+          import hashlib,json,os,re,ssl,stat,struct,subprocess,sys,time
           from pathlib import Path
-          import runpy
-          from urllib.request import Request, HTTPRedirectHandler, ProxyHandler, build_opener
+          from urllib.request import Request,HTTPRedirectHandler,ProxyHandler,HTTPSHandler,build_opener
 
-          repo="rileyaaa/Portable"
-          manifest_pin="83636d9087bd911ad6646b3ddcc98197b70179ba458e83aa9ccce5dffe56b1fb"
-          marker="calibrate-fixture-once-v4"
-          suite={"README.md","etw_calibrate.py","etw_evidence.py","etw_native.py","pinned_job.py",
-                 "scope_readback.py","scope_receipt.py","test_calibration.py","test_scope_readback.py","test_pre_fixture.py",
-                 "witness_diagnostics.py","test_native_v3_shapes.py"}
-          exenames={"etw_calibrate.py"}
-          manifest="pilot-v4-sha256.json"
-          sha256=lambda data:hashlib.sha256(data).hexdigest()
-          limit=131072
+          REPO="rileyaaa/Portable"
+          RID="1426337408"
+          PREFIX="ci/portable-official-typed-fixture-v1/"
+          MARKER="calibrate-official-typed-fixture-once-v1"
+          MANIFEST="CONTROLLER-SHA256.json"
+          BUNDLE_PIN="23d033d810f27d2b5ce8055cbd8abe0599b477fa5b43839f03bc28ea3669b29d"
+          FILES={"etw_native.py","scope_readback.py","pinned_job.py","registry_witness.py","held-fixture-rename.py",
+                     "typed_controller.py","global.json","NuGet.Config","FixtureApiPreflight.csproj","Program.cs",
+                     "TraceFixtureReader.cs","test_controller.py","test_held_record.py","DECISION.md",
+                     "prepare_typed_build.py","test_build_prepare.py","sealed-nupkg-input-lock.json",
+                     "sealed-toolkit-x64-full-copy-map.json"}
+          SDK_NAME="dotnet-sdk-10.0.405-win-x64.zip"
+          SDK_URL="https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/"+SDK_NAME
+          SDK_SHA512="0f6f74b00a3a610520f722ae54ef00fdd5039df797eae23f42ed705a0d7d156759ca4aedbf888f5039d60d75e9a547e330e03e3f73a567a06c519fb09237c282"
+          SDK_SIZE=303609984
+          NUGET_ROOT="https://api.nuget.org/v3-flatcontainer/"
+          SHA=re.compile(r"[0-9a-f]{64}")
+          HEX512=re.compile(r"[0-9a-f]{128}")
+          RUN=re.compile(r"[1-9][0-9]{0,19}")
+          BUILD_RESULT=b"PORTABLE_TYPED_BUILD_SHA256="
+          FIXTURE_RESULT=b"PORTABLE_TYPED_CAL="
+          BUILD_REPORT=b"PORTABLE_TYPED_BUILD_STAGE="
+          BUILD_TAGS=("SDK_EXPANSION","SDK_VERSION","SIGNATURES","FIRST_RESTORE","EXACT_GRAPH","LOCKED_RESTORE","COMPILE","OUTPUT_MAP","DONE")
+          STAGES={"identity","build_pin","managed_preflight","producer","fixture","stop_and_cleanup",
+                   "typed_witnesses","final_cleanup","complete"}
+
+          def fail(tag):
+              raise ValueError(tag)
 
           class NoRedirect(HTTPRedirectHandler):
-              def redirect_request(self,*args,**kwargs):raise ValueError("unexpected_redirect")
+              def redirect_request(self,*args,**kwargs):fail("redirect")
 
-          def stage_receipt(state,**fields):
-              print("PORTABLE_ETW_PILOT_STAGE="+json.dumps(dict(stage=state,**fields),
-                        sort_keys=True,separators=(",",":")),flush=True)
+          def emit(stage,**fields):
+              print("PORTABLE_TYPED_PILOT="+json.dumps(dict(stage=stage,**fields),sort_keys=True,separators=(",",":")),flush=True)
 
-          def get(opener,remote,name):
-              if name not in suite|{manifest,marker}:raise ValueError("unreviewed_input")
-              target=remote+name
-              with opener.open(Request(target,headers={"User-Agent":"Portable-fixture-calibration"}),timeout=8) as r:
-                  if r.geturl()!=target or r.status!=200:raise ValueError("unverified_origin")
-                  return r.read(limit+1)
+          def unique(pairs):
+              d={}
+              for k,v in pairs:
+                  if k in d:fail("duplicate_json")
+                  d[k]=v
+              return d
 
-          def fetch(opener,remote):
-              pin=get(opener,remote,manifest)
-              if sha256(pin)!=manifest_pin:raise ValueError("manifest_digest")
-              def unique(pairs):
-                  d={}
-                  for k,v in pairs:
-                      if k in d:raise ValueError("duplicate_pin")
-                      d[k]=v
-                  return d
-              expected=json.loads(pin,object_pairs_hook=unique)
-              if not isinstance(expected,dict) or set(expected)!=suite:raise ValueError("manifest_scope")
-              if get(opener,remote,marker)!=b"portable-etw-fixture-only-v4\n":
-                  raise ValueError("wrong_marker")
-              data={}
-              for name in sorted(suite):
-                  body=get(opener,remote,name)
-                  if not 0<len(body)<=limit or sha256(body)!=expected[name]:raise ValueError("fixture_digest")
-                  data[name]=body
+          def digest(b):return hashlib.sha256(b).hexdigest()
+
+          def canonical(path,isdir):
+              f=path.lstat()
+              if (stat.S_ISLNK(f.st_mode) or getattr(f,"st_file_attributes",0)&0x400
+                  or (not stat.S_ISDIR(f.st_mode) if isdir else not (stat.S_ISREG(f.st_mode) and f.st_nlink==1))):
+                  fail("path_type")
+              return f
+
+          def request(opener,url,timeout):
+              return opener.open(Request(url,headers={"User-Agent":"Portable-fixture-calibration","Accept-Encoding":"identity"}),timeout=timeout)
+
+          def validate_response(response,url):
+              if (response.geturl()!=url or response.status!=200 or
+                  response.headers.get("Content-Encoding","identity").lower()!="identity"):
+                  fail("wrong_origin_or_encoding")
+
+          def get_small(opener,base,name):
+              if name not in FILES|{MANIFEST,MARKER}:fail("unchecked_source")
+              url=base+name
+              with request(opener,url,8) as r:
+                  validate_response(r,url)
+                  v=r.read(65537)
+              if not 0<len(v)<=65536:fail("source_cap")
+              return v
+
+          def source_blobs(opener,sha):
+              if not re.fullmatch(r"[a-f0-9]{40}",sha):fail("commit")
+              base="https://raw.githubusercontent.com/"+REPO+"/"+sha+"/"+PREFIX
+              m=get_small(opener,base,MANIFEST)
+              if digest(m)!=BUNDLE_PIN:fail("manifest")
+              spec=json.loads(m,object_pairs_hook=unique)
+              if set(spec)!=FILES or any(not SHA.fullmatch(x) for x in spec.values()):fail("source_scope")
+              if get_small(opener,base,MARKER)!=b"portable-official-typed-fixture-only-v1\n":fail("marker")
+              data={MANIFEST:m}
+              for name,pin in sorted(spec.items()):
+                  data[name]=get_small(opener,base,name)
+                  if digest(data[name])!=pin:fail("source_hash")
               return data
 
-          def require_plain(path,directory):
-              i=path.lstat()
-              kind=stat.S_ISDIR(i.st_mode) if directory else stat.S_ISREG(i.st_mode) and i.st_nlink==1
-              if not kind or stat.S_ISLNK(i.st_mode) or getattr(i,"st_file_attributes",0)&0x400:
-                  raise ValueError("incorrect_scratch_identity")
+          def pins(raw):
+              q=json.loads(raw,object_pairs_hook=unique)["packages"]
+              if type(q) is not dict or len(q)!=26:fail("package_set")
+              for name,item in sorted(q.items()):
+                  version=item["version"]
+                  if (not re.fullmatch(r"(?:microsoft\.windows\.eventtracing\.[a-z.]+|system\.memory|system\.security\.principal\.windows)",name)
+                      or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version)):
+                      fail("package_id")
+                  filename=name+"."+version+".nupkg"
+                  url=NUGET_ROOT+name+"/"+version+"/"+filename
+                  size=item["size"]; a=item["sha256"]; b=item["sha512"]
+                  if item["official_path"]!=url or type(size) is not int or not 0<size<=32*1024**2 or not SHA.fullmatch(a) or not HEX512.fullmatch(b):
+                      fail("package_pin")
+                  yield filename,url,size,a,b
 
-          def verified_environment():
-              run=os.environ.get("GITHUB_RUN_ID","")
-              sha=os.environ.get("GITHUB_SHA","")
-              if (os.name!="nt" or struct.calcsize("P")!=8 or sys.implementation.name!="cpython"
-                      or sys.version_info<(3,11) or os.environ.get("GITHUB_EVENT_NAME")!="push"
-                      or os.environ.get("GITHUB_REPOSITORY")!=repo or os.environ.get("GITHUB_REPOSITORY_ID")!="1426337408"
-                      or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"
-                      or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted" or os.environ.get("GITHUB_ACTIONS")!="true"
-                      or not re.fullmatch(r"[1-9][0-9]{0,19}",run) or not re.fullmatch(r"[0-9a-f]{40}",sha)):
-                  raise ValueError("incorrect_runner_event")
-              temp=Path(os.environ["RUNNER_TEMP"]).absolute()
-              for q in (*reversed(temp.parents),temp):require_plain(q,True)
-              allowed=("SystemRoot","WINDIR","SystemDrive","ComSpec","PATHEXT","OS","PROCESSOR_ARCHITECTURE",
-                       "RUNNER_TEMP","RUNNER_ENVIRONMENT","GITHUB_RUN_ID","GITHUB_ACTIONS")
-              env={key:os.environ[key] for key in allowed if key in os.environ}
-              env["PATH"]=str(Path(env["SystemRoot"])/"System32")
-              return temp/("portable-etw-pilot-v4-kit-"+run),sha,env
+          def stream(opener,url,target,size,h256,h512,end):
+              if time.monotonic()>=end:fail("download_deadline")
+              with request(opener,url,20 if url==SDK_URL else 8) as r:
+                  validate_response(r,url)
+                  stated=r.headers.get("Content-Length")
+                  if stated is not None and (not stated.isdigit() or int(stated)!=size):fail("download_length")
+                  with target.open("xb") as f:
+                      h=hashlib.sha512();g=hashlib.sha256();n=0
+                      while time.monotonic()<end:
+                          b=r.read(min(1024*1024,size+1-n))
+                          if not b:break
+                          n+=len(b)
+                          if n>size:fail("download_overrun")
+                          h.update(b);g.update(b);f.write(b)
+                      else:fail("download_deadline")
+              if n!=size or h.hexdigest()!=h512 or h256 is not None and g.hexdigest()!=h256:
+                  fail("download_digest")
+              if canonical(target,False).st_size!=size:fail("staged_size")
 
-          def cleanup(kit):
-              require_plain(kit,True)
-              current=list(kit.iterdir())
-              if any(x.name not in suite for x in current):raise ValueError("unexpected_source_evidence")
-              for x in current:require_plain(x,False)
-              for x in current:x.unlink()
-              kit.rmdir()
+          def event_env():
+              incoming=os.environ
+              v={name:incoming.get(name) for name in ("GITHUB_EVENT_NAME","GITHUB_REPOSITORY","GITHUB_REPOSITORY_ID",
+                 "GITHUB_REF","GITHUB_RUN_ATTEMPT","GITHUB_ACTIONS","RUNNER_ENVIRONMENT","GITHUB_SHA","GITHUB_RUN_ID",
+                 "RUNNER_TEMP","SystemRoot")}
+              sha=v["GITHUB_SHA"];run=v["GITHUB_RUN_ID"]
+              if not (os.name=="nt" and sys.implementation.name=="cpython" and sys.version_info>=(3,11)
+                  and struct.calcsize("P")==8 and v["GITHUB_EVENT_NAME"]=="push" and v["GITHUB_REPOSITORY"]==REPO
+                  and v["GITHUB_REPOSITORY_ID"]==RID and v["GITHUB_REF"]=="refs/heads/main"
+                  and v["RUNNER_ENVIRONMENT"]=="github-hosted" and v["GITHUB_ACTIONS"]=="true" and v["GITHUB_RUN_ATTEMPT"]=="1"
+                  and re.fullmatch(r"[0-9a-f]{40}",sha or "") and RUN.fullmatch(run or "")):
+                  fail("event")
+              temp=Path(v["RUNNER_TEMP"])
+              if not temp.is_absolute() or not re.fullmatch(r"[A-Za-z]:",temp.drive):fail("scratch")
+              for p in (*reversed(temp.parents),temp):canonical(p,True)
+              e={k:v[k] for k in ("GITHUB_REPOSITORY_ID","GITHUB_ACTIONS","RUNNER_ENVIRONMENT","GITHUB_RUN_ID","RUNNER_TEMP","SystemRoot")}
+              e.update(TP_OWNER_SOURCE_SHA256=BUNDLE_PIN,PATH=str(Path(v["SystemRoot"])/"System32"))
+              return temp,run,sha,e
+
+          def cleanup(root,allowed,*,maxfiles=20000):
+              canonical(root,True)
+              files=[];dirs=[]
+              for folder,sub,entries in os.walk(root,followlinks=False):
+                  work=Path(folder)
+                  if len(work.relative_to(root).parts)>32:fail("cleanup_depth")
+                  for name in sub:
+                      d=work/name
+                      if work==root and name not in allowed:fail("cleanup_unknown_root_entry")
+                      canonical(d,True);dirs.append(d)
+                  for name in entries:
+                      p=work/name
+                      if work==root and name not in allowed:fail("cleanup_unknown_root_entry")
+                      canonical(p,False);files.append(p)
+                  if len(files)+len(dirs)>maxfiles:fail("cleanup_count")
+              for p in files:p.unlink()
+              for d in sorted(dirs,key=lambda p:len(p.parts),reverse=True):d.rmdir()
+              root.rmdir()
+              if root.exists() or root.is_symlink():fail("cleanup_not_absent")
+
+          def bounded(python,entry,args,kit,env,timeout):
+              c=subprocess.run([python,"-I","-B",str(entry),*args],cwd=kit,env=env,stdin=subprocess.DEVNULL,
+                  stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout,check=False)
+              if len(c.stdout)>16384 or not 0<=c.returncode<=255:fail("child_output_bound")
+              return c.returncode,c.stdout
+
+          def checked_build_report(data,ret):
+              lines=data.splitlines()
+              pin=None
+              result=[]
+              for line in lines:
+                  if line.startswith(BUILD_RESULT):
+                      if line!=lines[-1] or ret or pin is not None or not re.fullmatch(rb"[a-f0-9]{64}",line[len(BUILD_RESULT):]):
+                          fail("unexpected_build_hash")
+                      pin=line[len(BUILD_RESULT):].decode("ascii")
+                      continue
+                  if not line.startswith(BUILD_REPORT) or len(line)>120:fail("build_report_line")
+                  row=json.loads(line[len(BUILD_REPORT):],object_pairs_hook=unique)
+                  if (set(row)!={"state","ok"} or type(row["ok"]) is not bool or
+                        row["state"] not in BUILD_TAGS or
+                        (not row["ok"] and (line!=lines[-1] or not ret)) or
+                        (row["ok"] and (len(result)>=len(BUILD_TAGS) or row["state"]!=BUILD_TAGS[len(result)]))):
+                      fail("build_report_state")
+                  result.append(row)
+              if ret==0 and (pin is None or len(result)!=len(BUILD_TAGS) or not all(x["ok"] for x in result)):fail("build_incomplete_success")
+              return result,pin
+
+          def checked_reports(blob,ret):
+              rows=[]
+              for line in blob.splitlines():
+                  if not line.startswith(FIXTURE_RESULT) or len(line)>2000:fail("fixture_line")
+                  d=json.loads(line[len(FIXTURE_RESULT):],object_pairs_hook=unique)
+                  stage=d.pop("stage",None)
+                  if stage not in STAGES or d.pop("product",None)!="NOT_RUN" or stage in {x[0] for x in rows}:fail("fixture_stage")
+                  allowed=({"start_owned","final_owned","buffers_written","active_losses","final_losses","all_checks_before_consumer"}
+                            if stage=="producer" else {"job_drained","independent_file_id_128","registry_absence"} if stage=="fixture"
+                            else {"accepted","fixture"} if stage=="complete" else {"accepted"})
+                  if set(d)!=(allowed if "accepted" not in d or stage=="complete" else {"accepted"}):
+                      fail("fixture_values")
+                  for name,value in d.items():
+                      if name=="buffers_written":
+                          if type(value) is not int or not 0<value<2**32:fail("fixture_value_bound")
+                      elif name in {"active_losses","final_losses"}:
+                          if type(value) is not list or len(value)!=3 or any(type(x)is not int or x!=0 for x in value):fail("fixture_losses")
+                      elif name=="fixture":
+                          if value!="CORRELATED_SYNTHETIC_ONLY":fail("fixture_verdict")
+                      elif type(value) is not bool:fail("fixture_value_type")
+                  rows.append((stage,d))
+              if ret==0:
+                  if [x[0] for x in rows]!=["managed_preflight","producer","fixture","typed_witnesses","final_cleanup","complete"] or any(
+                      not value for _,row in rows for k,value in row.items() if k not in ("active_losses","final_losses")):
+                      fail("fixture_incomplete_success")
+              elif any(s=="complete" for s,_ in rows):fail("false_pass")
+              return rows
 
           def main():
-              kit,sha,env=verified_environment()
-              data=fetch(build_opener(ProxyHandler({}),NoRedirect()),
-                          "https://raw.githubusercontent.com/"+repo+"/"+sha+"/ci/portable-etw-pilot-v4/")
-              kit.mkdir(exist_ok=False)
+              stage="EVENT"
               try:
-                  for name,body in data.items():
-                      target=kit/name
-                      with target.open("xb") as out:out.write(body)
-                      require_plain(target,False)
-                      if target.read_bytes()!=body:raise ValueError("fixture_staging")
-                  stage_receipt("EXACT_FIXTURE_KIT_STAGED",input_count=len(data),candidate_execution=False)
-                  program=kit/"etw_calibrate.py"
-                  if program.name not in exenames:raise ValueError("unexpected_entry")
+                  temp,run,sha,e=event_env()
+                  # No credentials, no proxy fallback, no checkout/cloning, TLS normal.
+                  opener=build_opener(ProxyHandler({}),NoRedirect(),HTTPSHandler(context=ssl.create_default_context()))
+                  stage="SOURCE"
+                  data=source_blobs(opener,sha)
+                  files=list(pins(data["sealed-nupkg-input-lock.json"]))
+                  kit=temp/("portable-typed-source-"+run)
+                  stock=temp/("portable-typed-input-"+run)
+                  work=temp/("portable-typed-build-"+run)
+                  own=[]
+                  build_started=False
                   try:
-                      result=subprocess.run([sys.executable,"-I","-B",str(program)],
-                           env=env,cwd=kit,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL,timeout=75,check=False)
-                  except subprocess.TimeoutExpired:
-                      stage_receipt("PILOT_DEADLINE",cleanup_of_trace="UNVERIFIED")
-                      return 7
-                  verify_report=runpy.run_path(str(kit/"scope_receipt.py"))["parse"]
-                  try:
-                      before,final=verify_report(result.stdout,result.returncode)
-                  except (ValueError,TypeError,KeyError):
-                      stage_receipt("PILOT_RECEIPT_REJECTED",exit_code=result.returncode)
-                      return 7
-                  if before is not None:
-                      print("PORTABLE_ETW_CAL="+json.dumps(before,sort_keys=True,separators=(",",":")),flush=True)
-                  print("PORTABLE_ETW_CAL="+json.dumps(final,sort_keys=True,separators=(",",":")),flush=True)
-                  return result.returncode
-              finally:
-                  cleanup(kit)
-                  stage_receipt("PINNED_SOURCE_SCRATCH_REMOVED")
+                      kit.mkdir(exist_ok=False);own.append((kit,FILES|{MANIFEST}))
+                      for name,b in data.items():
+                          out=kit/name
+                          with out.open("xb") as f:f.write(b)
+                          if canonical(out,False).st_size!=len(b) or digest(out.read_bytes())!=digest(b):
+                              fail("source_stage")
+                      emit("EXACT_SOURCE",files=len(FILES),product="NOT_RUN")
+                      stock.mkdir(exist_ok=False);own.append((stock,{SDK_NAME,"packages"}))
+                      feed=stock/"packages";feed.mkdir()
+                      stage="SDK"
+                      stream(opener,SDK_URL,stock/SDK_NAME,SDK_SIZE,None,SDK_SHA512,time.monotonic()+105)
+                      emit("EXACT_SDK_ARCHIVE",bytes=SDK_SIZE,product="NOT_RUN")
+                      stage="PACKAGE"
+                      deadline=time.monotonic()+90
+                      for filename,url,n,h1,h2 in files:stream(opener,url,feed/filename,n,h1,h2,deadline)
+                      emit("EXACT_SIGNED_INPUT_BYTES",packages=len(files),product="NOT_RUN")
+                      stage="NATIVE_BUILD"
+                      if work.exists() or work.is_symlink():fail("existing_build")
+                      build_started=True # absence witnessed immediately above, unique disposable scope.
+                      code,out=bounded(sys.executable,kit/"prepare_typed_build.py",["--prepare"],kit,e,575)
+                      checks,build_sha=checked_build_report(out,code)
+                      for row in checks:emit("BUILD_COMPONENT",product="NOT_RUN",build_stage=row["state"],accepted=row["ok"])
+                      if code or build_sha is None:fail("native_build_refused")
+                      emit("NATIVE_BUILD_ACCEPTED",restored_and_compiled=True,product="NOT_RUN")
+                      stage="TYPED_CAPTURE"
+                      code,receipt=bounded(sys.executable,kit/"typed_controller.py",["--run",build_sha],kit,e,65)
+                      for marker,values in checked_reports(receipt,code):
+                          emit("CONTROLLER",controller_stage=marker,product="NOT_RUN",**values)
+                      return code
+                  finally:
+                      original_stage=stage
+                      stage="SCRATCH_CLEANUP"
+                      if build_started:
+                          try:work.lstat()
+                          except FileNotFoundError:pass
+                          else:own.append((work,{"sdk","project","logs","home","temp","packages","out","verified-build.json"}))
+                      for root,allowance in reversed(own):cleanup(root,allowance)
+                      emit("OWNED_SOURCE_BUILD_INPUT_SCRATCH_REMOVED",product="NOT_RUN")
+                      stage=original_stage
+              except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError):
+                  emit("REFUSED",phase=stage,product="NOT_RUN")
+                  return 7
 
           if __name__=="__main__":
-              try:raise SystemExit(main())
-              except (OSError,ValueError,KeyError,subprocess.SubprocessError) as exc:
-                  safe={"unexpected_redirect","unreviewed_input","unverified_origin","manifest_digest","duplicate_pin",
-                            "manifest_scope","wrong_marker","fixture_digest","incorrect_scratch_identity","incorrect_runner_event",
-                            "unexpected_source_evidence","fixture_staging","unexpected_entry","unexpected_scope"}
-                  code=str(exc) if type(exc) is ValueError and str(exc) in safe else None
-                  stage_receipt("FIXTURE_BOOTSTRAP_REFUSED",exception_type=type(exc).__name__,code=code)
-                  raise SystemExit(7) from None
+              raise SystemExit(main())
           '@ | & $resolved -I -B -
           exit $LASTEXITCODE
