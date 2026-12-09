@@ -186,7 +186,8 @@ function Get-ActualKnownFolder { param([string]$EnvName,[string]$ShellName,[stri
 $FoundHostResidue=$false
 if ($ScanHostResidue) {
     Write-Host ""
-    Write-Host "宿主只读残留检查（已获本次授权）：" -ForegroundColor Green
+    Write-Host "宿主只读残留检查（已获本次授权；仅检查预设路径是否存在）：" -ForegroundColor Green
+    Write-Output 'HOST_RESIDUE_SCOPE=KNOWN_PATHS_ONLY'
     $ActualUserProfile=Get-ActualKnownFolder 'USERPROFILE' '' 'UserProfile'
     $ActualAppData=Get-ActualKnownFolder 'APPDATA' 'AppData' 'ApplicationData'
     $ActualLocalAppData=Get-ActualKnownFolder 'LOCALAPPDATA' 'Local AppData' 'LocalApplicationData'
@@ -203,6 +204,7 @@ if ($ScanHostResidue) {
 } else {
     Write-Host ""
     Write-Host "宿主残留检查：未执行。" -ForegroundColor DarkGray
+    Write-Output 'HOST_RESIDUE_SCOPE=NOT_SCANNED'
     Write-Host "  原因：读取真实用户目录/注册表属于包外只读操作，尚未取得本次授权。" -ForegroundColor DarkGray
     Write-Host "  需要时运行：检查隔离.bat（会询问）或 检查隔离.ps1 -ScanHostResidue" -ForegroundColor DarkGray
 }
@@ -213,5 +215,8 @@ elseif ($ScanHostResidue -and $PackageWarnings) { Write-Host "宿主常见残留
 elseif ($ScanHostResidue) { Write-Host "宿主常见残留未发现。" -ForegroundColor Green }
 elseif ($PackageWarnings) { Write-Host "包内检查完成，但有警告；宿主未扫描。" -ForegroundColor Yellow }
 else { Write-Host "包内隔离检查通过；宿主未扫描。" -ForegroundColor Green }
+Write-Output 'HOST_WRITE_MONITOR=NOT_RUN'
+Write-Host "本检查是路径存在性快照，不追踪进程写入，也不能判断已有残留由谁产生。零命中不等于无包外写入。" -ForegroundColor Yellow
+Write-Host "仅在干净 Windows 测试环境用前后对照和进程文件访问记录验证实际写入。本脚本不扫描整台电脑、不清除宿主资料。"
 Write-Host "注意：Windows 事件日志、杀毒记录、DNS/系统网络缓存等不属于应用目录，便携脚本无法完全阻止。"
 if ($Pause) { pause }

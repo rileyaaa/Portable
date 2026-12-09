@@ -107,6 +107,9 @@ with Path(output).open("xb") as target:
     Add-Junction $pluginRoot $peer
     $checked=Invoke-Isolation $script
     Assert-Case ($checked.Code -eq 0) 'Link warning must preserve report-only behavior'
+    if (-not $BaselineCommit) {
+        Assert-Case ($checked.Output -match 'HOST_RESIDUE_SCOPE=NOT_SCANNED' -and $checked.Output -match 'HOST_WRITE_MONITOR=NOT_RUN') 'No-scan result was not distinguished from observed writes.'
+    }
     $marketRead=$checked.Output -match '(?m)^\s*OK\s+Marketplace JSON'
     $pluginVisited=$checked.Output -match 'synthetic-external-plugin[\\/]\.codex-plugin[\\/]plugin\.json'
     if ($BaselineCommit) {
