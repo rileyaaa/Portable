@@ -1,11 +1,11 @@
-name: Portable Windows ETW fixture-only calibration v2 (one run)
+name: Portable Windows ETW fixture-only calibration v3 (one run)
 on:
   push:
     branches: [main]
-    paths: ['ci/portable-etw-pilot-v2/calibrate-fixture-once-v2']
+    paths: ['ci/portable-etw-pilot-v3/calibrate-fixture-once-v3']
 permissions: {}
 concurrency:
-  group: portable-etw-fixture-once-v2
+  group: portable-etw-fixture-once-v3
   cancel-in-progress: false
 jobs:
   fixture:
@@ -41,12 +41,12 @@ jobs:
           from urllib.request import Request, HTTPRedirectHandler, ProxyHandler, build_opener
 
           repo="rileyaaa/Portable"
-          manifest_pin="d37d41569265ebbe937d5c71838c2393fd25295a35df6b614ac0aebb6f5225e0"
-          marker="calibrate-fixture-once-v2"
+          manifest_pin="a3cb0ca9aaac3570073f5c06d8edb8bd79c701defab12109a67d95bba5d31228"
+          marker="calibrate-fixture-once-v3"
           suite={"README.md","etw_calibrate.py","etw_evidence.py","etw_native.py","pinned_job.py",
-                 "scope_readback.py","scope_receipt.py","test_calibration.py","test_scope_readback.py"}
+                 "scope_readback.py","scope_receipt.py","test_calibration.py","test_scope_readback.py","test_pre_fixture.py"}
           exenames={"etw_calibrate.py"}
-          manifest="pilot-v2-sha256.json"
+          manifest="pilot-v3-sha256.json"
           sha256=lambda data:hashlib.sha256(data).hexdigest()
           limit=131072
 
@@ -75,7 +75,7 @@ jobs:
                   return d
               expected=json.loads(pin,object_pairs_hook=unique)
               if not isinstance(expected,dict) or set(expected)!=suite:raise ValueError("manifest_scope")
-              if get(opener,remote,marker)!=b"portable-etw-fixture-only-v2\n":
+              if get(opener,remote,marker)!=b"portable-etw-fixture-only-v3\n":
                   raise ValueError("wrong_marker")
               data={}
               for name in sorted(suite):
@@ -106,7 +106,7 @@ jobs:
                        "RUNNER_TEMP","RUNNER_ENVIRONMENT","GITHUB_RUN_ID","GITHUB_ACTIONS")
               env={key:os.environ[key] for key in allowed if key in os.environ}
               env["PATH"]=str(Path(env["SystemRoot"])/"System32")
-              return temp/("portable-etw-pilot-v2-kit-"+run),sha,env
+              return temp/("portable-etw-pilot-v3-kit-"+run),sha,env
 
           def cleanup(kit):
               require_plain(kit,True)
@@ -119,7 +119,7 @@ jobs:
           def main():
               kit,sha,env=verified_environment()
               data=fetch(build_opener(ProxyHandler({}),NoRedirect()),
-                          "https://raw.githubusercontent.com/"+repo+"/"+sha+"/ci/portable-etw-pilot-v2/")
+                          "https://raw.githubusercontent.com/"+repo+"/"+sha+"/ci/portable-etw-pilot-v3/")
               kit.mkdir(exist_ok=False)
               try:
                   for name,body in data.items():
