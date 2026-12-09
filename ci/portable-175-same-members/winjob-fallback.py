@@ -95,7 +95,11 @@ def bounded(group,deadline,engine,package,group_scratch,env,output_limit,*,job_f
             else:
                 state="FUNCTIONAL_EXITED"
     except (ValueError,OSError,subprocess.SubprocessError):
-        return {"state":state,"exit":None},out,err
+        # Never reuse FUNCTIONAL_EXITED after an exception (in particular,
+        # failure closing the Job after the helper reported exit).
+        status=("FUNCTIONAL_JOB_CLEANUP_UNPROVED" if gate.exists()
+                else "FUNCTIONAL_SCOPE_NOT_AVAILABLE")
+        return {"state":status,"exit":None},out,err
     finally:
         if child is not None and child.poll() is None:
             if not gate.exists():

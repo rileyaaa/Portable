@@ -19,6 +19,11 @@ SIGNATURE_SUBJECTS={
     "TASKKILL_SIGNATURE":"Microsoft (Corporation|Windows)",
 }
 MARKER="[Console]::Write('PORTABLE_QA_ATTESTED');"
+# Lock down built-in attestation module resolution and the text transport;
+# do not inherit modules/data from the profile or alter the product's env.
+PS_BOOTSTRAP=("$env:PSModulePath=$PSHOME+'\\Modules'; "
+              "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); "
+              "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); ")
 REASONS=frozenset({"TIMEOUT","START_ERROR","INVALID_SIGNATURE","SIGNATURE_CHECK_ERROR",
                    "COLLECTOR_BUSY","SLOT_QUERY_ERROR","UNEXPECTED_MARKER","NATIVE_NONZERO",
                    "HASH_MISMATCH","HASH_READ_ERROR","NONCANONICAL_SYSTEM_PATH"})
@@ -80,20 +85,20 @@ def execute_stage(stage, engine, env, *, target=None, runner=subprocess.run,
         bounded["PORTABLE_QA_SIGNATURE_TARGET"]=str(target)
         subject=SIGNATURE_SUBJECTS[stage]
         ps=("$ErrorActionPreference='Stop'; try { "
-            "$s=Get-AuthenticodeSignature -LiteralPath $env:PORTABLE_QA_SIGNATURE_TARGET; "
+            "$s=Microsoft.PowerShell.Security\\Get-AuthenticodeSignature -LiteralPath $env:PORTABLE_QA_SIGNATURE_TARGET; "
             "if($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch '"+subject+"'){exit 41}; "
             "} catch {exit 42}; "+MARKER)
     elif stage=="COLLECTOR_SLOT":
         if target is not None:raise ValueError("unexpected_signature_target")
         ps=("$ErrorActionPreference='Stop'; try { "
-            "$n=@(Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -in @('Procmon','Procmon64','Procmon64a') });"
+            "$n=@(Microsoft.PowerShell.Management\\Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -in @('Procmon','Procmon64','Procmon64a') });"
             "if($n.Count -ne 0){exit 43}; } catch {exit 44}; "+MARKER)
     else:
         if target is not None:raise ValueError("unexpected_signature_target")
         ps=MARKER
     started=time.monotonic()
     try:
-        r=runner([str(engine),"-NoLogo","-NoProfile","-NonInteractive","-Command",ps],
+        r=runner([str(engine),"-NoLogo","-NoProfile","-NonInteractive","-Command",PS_BOOTSTRAP+ps],
                   env=bounded,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                   timeout=timeout,check=False)
     except subprocess.TimeoutExpired:

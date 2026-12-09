@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -41,8 +42,11 @@ def main():
         npath(root);npath(root/"tool/python/python.exe")
         if not Path(sys.executable).samefile(root/"tool/python/python.exe"):
             return receipt("WRONG_PYTHON")
-        cmd=npath(Path(os.environ["SystemRoot"])/"System32/cmd.exe")
+        helper=npath(root/"tests/sanitize-receipts.py")
+        cmd=runpy.run_path(str(helper))["verified_system_cmd"](os.environ["SystemRoot"])
         bat=npath(root/"\u542f\u52a8Codex.bat")
+        if any(c in str(bat) for c in '"%!\r\n&|<>^'):
+            return receipt("WRONG_QA_PACKAGE")
         f=root/"env.local.ps1"
         # This temporary value is invalid for any real auth service; the version
         # is local, with a deliberately nonpublic transport target.

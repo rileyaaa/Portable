@@ -34,7 +34,7 @@
     },
     "normal-version-probe.py": {
       "role": "harness",
-      "sha256": "50bc9b9cd203a6b006cd562c299db31e65026118d3d5f395e45ac734ae82aeff"
+      "sha256": "dbb03f19715d5fe7f71fc0b15e98adf07ae00cbb564c3ec4f97719065ae0be29"
     },
     "ocr_synthetic_glyphs.json": {
       "role": "source",
@@ -62,7 +62,7 @@
     },
     "sanitize-receipts.py": {
       "role": "harness",
-      "sha256": "e48cbd77d81060171527b3242f0e782647feab9497eb465f6d67027913f0e0f1"
+      "sha256": "fb1ea624f465b97b2cb84ac6d1b97ed7693ea313197eb9c66b9087e5ac298fee"
     },
     "test_cleanup_partial_failure.ps1": {
       "role": "source",
@@ -82,11 +82,11 @@
     },
     "tool-surface-diagnostics.py": {
       "role": "harness",
-      "sha256": "e63ff2bda93039c2c11855dae6169624c0bf43e376e76c92a04644cb17381fd5"
+      "sha256": "7e894615be9fea00eff16064b7df98410db225213baadb3c91644fbe1e99c5a1"
     }
   },
   "reporting_files": {
-    "capture-runner.py": "5f68bcb52057e5e640a10ccf89dff43dd3cb3db3d2282d8d6ecbae51146e8faa",
+    "capture-runner.py": "e4276a98ea6f934785fad298c66148ba76e5bd8920a59473e63f1d5c1efd3d3e",
     "fixture_install.py": "dfeed406606c4f131bd95387f96f538a47b02c2ef6affc58f8a2b6f7d4e1fb97",
     "harness_protocol.py": "b9530abf7ab406c88e7b688860f1d7126856e488d59f4499c8af8c4e5b35771d",
     "trace-scope.py": "13072d25cd6be7e554e0a60ba2f38b4be487a7f0c239eb5ec3d7393e7328f2ed"

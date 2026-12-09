@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import runpy
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -93,6 +94,8 @@ def print_receipt(group,state,**kw):
 def guard(stage, expected_map, expected_count):
     if os.name!="nt" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted" or os.environ.get("GITHUB_ACTIONS")!="true":
         raise ValueError("disposable_windows_required")
+    if sys.implementation.name!="cpython" or sys.version_info<(3,11) or struct.calcsize("P")!=8:
+        raise ValueError("64bit_cpython_3_11_minimum")
     runid=os.environ.get("GITHUB_RUN_ID","")
     if not re.fullmatch(r"[0-9]{1,20}",runid):
         raise ValueError("invalid_run_scope")
@@ -188,11 +191,11 @@ def signed_observed(csv, seed, sys_root, engine, env):
     ps=" ".join((
         "$ErrorActionPreference='Stop';",
         "$items=[Console]::In.ReadToEnd()|ConvertFrom-Json;",
-        "$a=@(foreach($p in $items){$s=Get-AuthenticodeSignature -LiteralPath $p;",
+        "$a=@(foreach($p in $items){$s=Microsoft.PowerShell.Security\\Get-AuthenticodeSignature -LiteralPath $p;",
         "if($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match 'Microsoft (Corporation|Windows)'){$p}});",
         "[Console]::Write((ConvertTo-Json -InputObject $a -Compress));",
     ))
-    a=subprocess.run([engine,"-NoProfile","-NonInteractive","-Command",ps],env=env,
+    a=subprocess.run([engine,"-NoLogo","-NoProfile","-NonInteractive","-Command",preflight["PS_BOOTSTRAP"]+ps],env=env,
                      input=json.dumps(selected,ensure_ascii=True).encode("ascii"),
                      stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=60,check=False)
     if a.returncode:raise ValueError("system_image_attestation")

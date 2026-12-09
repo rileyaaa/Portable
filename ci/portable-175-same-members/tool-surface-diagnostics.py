@@ -2,22 +2,27 @@
 from pathlib import Path
 import json
 import os
+import re
 import stat
+import sys
 import subprocess
 import uuid
 import zipfile
 
 root=Path(__file__).absolute().parents[1]
 test=root/"tmp"/("cli-surface-"+uuid.uuid4().hex)
-windows=Path(os.environ.get("SystemRoot","."))
-cmd=windows/"System32/cmd.exe"
 
 
-def ordinary(p):
+
+def ordinary(p, *, system_component=False):
     for q in (*reversed(p.parents),p):
         s=q.lstat()
-        if s.st_mode & 0o170000 == stat.S_IFLNK or getattr(s,"st_file_attributes",0) & 0x400:
+        if stat.S_ISLNK(s.st_mode) or getattr(s,"st_file_attributes",0)&0x400:
             raise ValueError("linked QA input")
+        if q!=p:
+            if not stat.S_ISDIR(s.st_mode):raise ValueError("non-directory QA ancestor")
+        elif not stat.S_ISREG(s.st_mode) or (s.st_nlink!=1 and not system_component):
+            raise ValueError("unexpected QA binary identity")
     return p
 
 
@@ -46,11 +51,12 @@ def launch(relative,args=(),stdin=None,expect=None,allowed=(0,)):
         emit(relative,"BUNDLED_PATH_REJECTED")
         return False
     if p.suffix.lower()==".cmd":
-        if any(not all(c.isalnum() or c in ("-",".","_","/","=") for c in arg) for arg in args):
+        if any(c in str(p) for c in '"%!\r\n&|<>^') or any(
+                not re.fullmatch(r"[A-Za-z0-9._/=-]+",arg) for arg in args):
             emit(relative,"FIXTURE_ARGUMENT_REJECTED")
             return False
         command=f'"{cmd}" /d /s /c ""{p}" {" ".join(args)}"'
-        executable=ordinary(cmd)
+        executable=ordinary(cmd,system_component=True)
     else:
         command=[str(p),*args]
         executable=p
@@ -71,9 +77,18 @@ def launch(relative,args=(),stdin=None,expect=None,allowed=(0,)):
     return stage=="PASS"
 
 
-if os.name!="nt" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted":
+if os.name!="nt" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted" or os.environ.get("GITHUB_ACTIONS")!="true":
     raise SystemExit("Requires isolated hosted Windows; no personal workstation")
-test.mkdir()
+run_id=os.environ.get("GITHUB_RUN_ID","")
+if not re.fullmatch(r"[0-9]{1,20}",run_id):
+    raise SystemExit("Invalid disposable runner identity")
+want=(Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)/("portable-175-qa-"+run_id)
+      /"Fresh \u4fbf\u643a Portable"/"Codex")
+if root!=want or not Path(sys.executable).samefile(ordinary(root/"tool/python/python.exe")):
+    raise SystemExit("Unexpected disposable QA package or interpreter")
+cmd=_diag_ns["verified_system_cmd"](os.environ["SystemRoot"])
+windows=cmd.parent.parent
+test.mkdir(exist_ok=False)
 env={k:os.environ[k] for k in ("SystemRoot","WINDIR","SystemDrive","ComSpec",
       "PATHEXT","OS","PROCESSOR_ARCHITECTURE") if k in os.environ}
 env["PATH"]=";".join(str(p) for p in (root/"tool/bin",root/"tool/python",root/"tool/node",windows/"System32"))

@@ -13,7 +13,9 @@ from pathlib import Path
 import runpy
 import shutil
 import stat
+import struct
 import subprocess
+import sys
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
@@ -27,7 +29,7 @@ RUNTIME_SHA = "d573b2f9ccf380d05a1628b2e17c991230e7efa7064c6899c98653c019a51886"
 RUNTIME_URL = ("https://github.com/openai/codex/releases/download/rust-v0.175.0/"
                "codex-package-x86_64-pc-windows-msvc.tar.gz")
 EXPECTED_SOURCE_FILES = 9243
-CONTROLLER_PINNED = {'fixture_install.py': 'dfeed406606c4f131bd95387f96f538a47b02c2ef6affc58f8a2b6f7d4e1fb97', 'fixture-pins.json': '91597a24cf750d08ed407e46b147c0ee544523f1675d5529869e64367d6b0161', 'direct_materialize.py': '8990c5c38da91393a0ff39ff0f2baf39faf4f55c8cf0079a31d4bd3d83bc0a38', 'direct-package.py': '808cc84d464a41e4eb5a9c6e0801a7c5984177db9e09cc152c2126cf60b25a57', 'capture-runner.py': '5f68bcb52057e5e640a10ccf89dff43dd3cb3db3d2282d8d6ecbae51146e8faa', 'collector-preflight.py': 'ca655f523e60371468563b3ee2b8d8934bca9ffb1feea33727f1edd4273872c8', 'collector-acquisition.py': 'abe27adfdc06722227da36414640725bd7041e29d96a69753ca0844a2bb29a24', 'winjob-fallback.py': 'edc40e35a58f2564dcebbaea8e5592a7b3c114be25ad8d657f09d02b94cfcd4c', 'harness_protocol.py': 'b9530abf7ab406c88e7b688860f1d7126856e488d59f4499c8af8c4e5b35771d', 'trace-scope.py': '13072d25cd6be7e554e0a60ba2f38b4be487a7f0c239eb5ec3d7393e7328f2ed', 'sanitize-receipts.py': 'e48cbd77d81060171527b3242f0e782647feab9497eb465f6d67027913f0e0f1'}
+CONTROLLER_PINNED = {'fixture_install.py': 'dfeed406606c4f131bd95387f96f538a47b02c2ef6affc58f8a2b6f7d4e1fb97', 'fixture-pins.json': '7398437dc39ebb57ac0f6d84e84b97f7fcfbb672c5e82490efbea6985a1fd967', 'direct_materialize.py': '8990c5c38da91393a0ff39ff0f2baf39faf4f55c8cf0079a31d4bd3d83bc0a38', 'direct-package.py': '8736b491ce19e6f0b3646456f783fd40a5842936ec266ffbcd159022f5e15d35', 'capture-runner.py': 'e4276a98ea6f934785fad298c66148ba76e5bd8920a59473e63f1d5c1efd3d3e', 'collector-preflight.py': 'd455b07f97c3fabbfa04995f85a9b7bcdf93515eb698e6e9e58135c8be807a01', 'collector-acquisition.py': 'abe27adfdc06722227da36414640725bd7041e29d96a69753ca0844a2bb29a24', 'winjob-fallback.py': '6d36dbdbec4b98104b51f985eeba5411a14b030249aff42d0fa616cd2dca05a2', 'harness_protocol.py': 'b9530abf7ab406c88e7b688860f1d7126856e488d59f4499c8af8c4e5b35771d', 'trace-scope.py': '13072d25cd6be7e554e0a60ba2f38b4be487a7f0c239eb5ec3d7393e7328f2ed', 'sanitize-receipts.py': 'fb1ea624f465b97b2cb84ac6d1b97ed7693ea313197eb9c66b9087e5ac298fee'}
 
 
 def run(args, *, cwd=None, capture=False, env=None):
@@ -115,6 +117,9 @@ def main():
         return
     if os.name != "nt" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Requires an authorized disposable Windows runner")
+    if sys.implementation.name!="cpython" or sys.version_info<(3,11) or struct.calcsize("P")!=8:
+        raise SystemExit("Requires 64-bit CPython 3.11+ on the disposable runner")
+    print("VERIFIED_HOST_CPYTHON=64bit:"+str(sys.version_info.major)+"."+str(sys.version_info.minor))
     own_temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     run_id = os.environ["GITHUB_RUN_ID"]
     stage = a.stage.absolute()

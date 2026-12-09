@@ -35,7 +35,10 @@ def complete_members(root, fixture_pins):
         with os.scandir(base) as stream:
             for e in stream:
                 p=Path(e.path); rel=p.relative_to(root).as_posix()
-                a=e.stat(follow_symlinks=False)
+                # DirEntry.stat() reports zero inode/device/link-count on
+                # Windows. Read the authoritative metadata without following
+                # the entry, keeping the exact link/reparse guards below.
+                a=os.stat(p,follow_symlinks=False)
                 if stat.S_ISLNK(a.st_mode) or getattr(a,"st_file_attributes",0)&REPARSE:
                     raise ValueError("unsafe_candidate_link")
                 if stat.S_ISDIR(a.st_mode):
@@ -52,7 +55,9 @@ def complete_members(root, fixture_pins):
         relative(rel)
         track=ordinary(path)
         h=sha(track)
-        after=track.stat()
+        after=os.stat(track,follow_symlinks=False)
+        if (not stat.S_ISREG(after.st_mode) or getattr(after,"st_file_attributes",0)&REPARSE):
+            raise ValueError("candidate_changed_while_verifying")
         if any(getattr(before,k)!=getattr(after,k) for k in ("st_dev","st_ino","st_size","st_mtime_ns","st_nlink")):
             raise ValueError("candidate_changed_while_verifying")
         if rel.startswith("tests/"):
