@@ -11,9 +11,10 @@ for (const f of files) {
   const outs=ctx.AccountConverter.convertAll(c);
   const ids=outs.map(o=>o.id);
   const required=['sub2api','env','proxy-json','litellm','one-api','curl','http','report','cherry-studio','chatbox','lobechat'];
-  if(c.accounts.some(a=>a.type==='oauth')) required.push('codex-auth','oauth');
+  if(c.accounts.some(a=>a.type==='oauth')) required.push('oauth');
+  if(c.accounts.some(a=>a.type==='oauth' && a.access_token && a.id_token && a.access_token!==a.id_token)) required.push('codex-auth');
   if(c.accounts.length>1) required.push('batch-files-pack');
-  if(c.accounts.filter(a=>a.type==='oauth').length>1) required.push('codex-auth-list');
+  if(c.accounts.filter(a=>a.type==='oauth' && a.access_token && a.id_token && a.access_token!==a.id_token).length>1) required.push('codex-auth-list');
   const miss=required.filter(x=>!ids.includes(x));
   const report=JSON.parse(outs.find(o=>o.id==='report').content);
   const badOut=outs.filter(o=>o.content.includes('?'.repeat(3))||o.content.includes(rep)||o.content.includes('token_'+'hint')||o.content.includes(ell)).map(o=>o.id);
@@ -30,6 +31,20 @@ const assert=require('node:assert/strict');
 const C=ctx.AccountConverter;
 const plain=value=>JSON.parse(JSON.stringify(value));
 const api=(name='fixture')=>({name,api_key:'synthetic-only-'+name});
+for(const fixture of [{id_token:'synthetic-id-only'}, {access_token:'synthetic-access-only'}]){
+  const c=C.canonicalize(JSON.stringify(fixture)), outputs=C.convertAll(c);
+  assert.ok(!outputs.some(o=>o.id==='codex-auth'));
+  const oauth=JSON.parse(outputs.find(o=>o.id==='oauth').content);
+  assert.equal(oauth.id_token, fixture.id_token||'');
+  assert.equal(oauth.access_token, fixture.access_token||'');
+}
+{
+  const fixture={id_token:'synthetic-id', access_token:'synthetic-access'};
+  const outputs=C.convertAll(C.canonicalize(JSON.stringify(fixture)));
+  const auth=JSON.parse(outputs.find(o=>o.id==='codex-auth').content);
+  assert.equal(auth.tokens.id_token, fixture.id_token);
+  assert.equal(auth.tokens.access_token, fixture.access_token);
+}
 const inputCases=[
   ['items array is selected after data metadata',()=>{
     const c=C.canonicalize(JSON.stringify({data:{count:1},items:[api()]}));

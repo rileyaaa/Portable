@@ -3,7 +3,6 @@
   const nowIso=()=>new Date().toISOString();
   const pad=s=>s+'='.repeat((4-s.length%4)%4);
   const b64urlDecode=s=>{try{return JSON.parse(decodeURIComponent(escape(atob(pad(s).replace(/-/g,'+').replace(/_/g,'/')))))}catch{return null}};
-  const b64urlEncode=obj=>btoa(unescape(encodeURIComponent(JSON.stringify(obj)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
   const isJwt=s=>typeof s==='string' && s.split('.').length===3;
   const decodeJwt=tok=>{ if(!isJwt(tok)) return null; const [h,p,s]=tok.split('.'); return {header:b64urlDecode(h), payload:b64urlDecode(p), signature:s}; };
   const get=o=>(o&&typeof o==='object')?o:{};
@@ -85,6 +84,7 @@
     });
 
     for(const a of result.accounts){
+      if(a.type==='oauth'&&!canExportCodex(a)) result.warnings.push(`${a.name}: 缺少独立的 access_token 或 id_token，无法导出 Codex 登录档。`);
       if(a.type==='oauth'&&!a.refresh_token) result.warnings.push(`${a.name}: refresh_token 为空，不能自动续期。`);
       if(a.session_token&&!a.refresh_token) result.warnings.push(`${a.name}: sessionToken 不能等价替代 OAuth refresh_token。`);
       if(a.type==='api_key') result.warnings.push(`${a.name}: API Key 不能反向转换成 ChatGPT/Codex OAuth 登录态。`);
@@ -112,12 +112,12 @@
       hints.push('检测到 data/items/tokens 包装数组：已展开批量读取。');
     } else if(obj.accessToken && obj.user && obj.account){
       source='chatgpt_web_session';
-      add({name:obj.user.email||obj.user.name||'chatgpt-session', platform:'openai', type:'oauth', auth_mode:'chatgpt', access_token:obj.accessToken, id_token:obj.accessToken, session_token:obj.sessionToken, refresh_token:'', account_id:obj.account.id, user_id:obj.user.id, email:obj.user.email, plan:obj.account.planType, expires:obj.expires, provider:obj.authProvider, raw:obj});
+      add({name:obj.user.email||obj.user.name||'chatgpt-session', platform:'openai', type:'oauth', auth_mode:'chatgpt', access_token:obj.accessToken, id_token:'', session_token:obj.sessionToken, refresh_token:'', account_id:obj.account.id, user_id:obj.user.id, email:obj.user.email, plan:obj.account.planType, expires:obj.expires, provider:obj.authProvider, raw:obj});
       hints.push('ChatGPT web session：可提取 accessToken/sessionToken/account/user。');
       hints.push('该页面一般不提供 refresh_token，导出的 Codex/sub2api 无法自动长期续期。');
     } else if(obj.auth_mode==='chatgpt' && obj.tokens){
       source='codex_auth_json';
-      add({name:obj.name||'codex-chatgpt', platform:'openai', type:'oauth', auth_mode:'chatgpt', access_token:obj.tokens.access_token, id_token:obj.tokens.id_token||obj.tokens.access_token, refresh_token:obj.tokens.refresh_token||'', account_id:obj.tokens.account_id, last_refresh:obj.last_refresh, raw:obj});
+      add({name:obj.name||'codex-chatgpt', platform:'openai', type:'oauth', auth_mode:'chatgpt', access_token:obj.tokens.access_token, id_token:obj.tokens.id_token, refresh_token:obj.tokens.refresh_token||'', account_id:obj.tokens.account_id, last_refresh:obj.last_refresh, raw:obj});
       hints.push('Codex auth.json：已读取为单账号；批量场景会导出为多个 Codex 文件内容。');
     } else if(obj.credentials && (obj.platform||obj.type||obj.name)){
       source='sub2api_account';
@@ -128,7 +128,7 @@
       hints.push('API Key：只能导出 API/代理类配置，不能转换成 OAuth 登录态。');
     } else if(obj.access_token || obj.id_token || obj.refresh_token){
       source='generic_oauth';
-      add({name:obj.name||obj.email||'oauth-account', platform:obj.platform||'openai', type:'oauth', auth_mode:obj.auth_mode||'chatgpt', access_token:obj.access_token||obj.id_token, id_token:obj.id_token||obj.access_token, refresh_token:obj.refresh_token||'', account_id:obj.account_id||obj.chatgpt_account_id, user_id:obj.user_id||obj.chatgpt_user_id, email:obj.email, client_id:obj.client_id, raw:obj});
+      add({name:obj.name||obj.email||'oauth-account', platform:obj.platform||'openai', type:'oauth', auth_mode:obj.auth_mode||'chatgpt', access_token:obj.access_token, id_token:obj.id_token, refresh_token:obj.refresh_token||'', account_id:obj.account_id||obj.chatgpt_account_id, user_id:obj.user_id||obj.chatgpt_user_id, email:obj.email, client_id:obj.client_id, raw:obj});
     } else if(obj.base_url || obj.api_base || obj._raw || obj.sessionToken){
       source='openai_compatible_or_cookie';
       add({name:obj.name||'compatible-config', platform:'openai-compatible', type:obj.OPENAI_API_KEY||obj.api_key?'api_key':(obj.access_token?'oauth':'opaque'), api_key:obj.OPENAI_API_KEY||obj.api_key||'', access_token:obj.access_token||'', base_url:obj.base_url||obj.api_base||'', session_token:obj.sessionToken, raw:obj});
@@ -148,24 +148,20 @@
     const type=a.type || (a.api_key?'api_key':(tok||a.refresh_token?'oauth':'opaque'));
     return {
       name:first(a.name,a.email,prof.email,auth.user_id,'openai-account'), platform:a.platform||'openai', type, auth_mode:a.auth_mode||'chatgpt',
-      api_key:a.api_key||'', base_url:a.base_url||a.api_base||'', access_token:a.access_token||tok, id_token:a.id_token||tok, refresh_token:a.refresh_token||'', session_token:a.session_token||a.sessionToken||'',
+      api_key:a.api_key||'', base_url:a.base_url||a.api_base||'', access_token:a.access_token||'', id_token:a.id_token||'', refresh_token:a.refresh_token||'', session_token:a.session_token||a.sessionToken||'',
       account_id:first(a.account_id,auth.chatgpt_account_id), user_id:first(a.user_id,a.chatgpt_user_id,auth.chatgpt_user_id,auth.user_id), email:first(a.email,prof.email), plan:first(a.plan,auth.chatgpt_plan_type),
       client_id:first(a.client_id,p.client_id), expires:first(a.expires,p.exp?new Date(p.exp*1000).toISOString():undefined), last_refresh:a.last_refresh||nowIso(), concurrency:a.concurrency, priority:a.priority, rate_multiplier:a.rate_multiplier, auto_pause_on_expired:a.auto_pause_on_expired, extra:a.extra||{}, raw:a.raw
     };
   }
 
-  function syntheticIdToken(a){
-    const header={alg:'none',typ:'JWT',cpa_synthetic:true};
-    const payload={exp: Math.floor(Date.now()/1000)+90*86400, iat: Math.floor(Date.now()/1000), 'https://api.openai.com/auth':{chatgpt_account_id:a.account_id, chatgpt_plan_type:a.plan, chatgpt_user_id:a.user_id, user_id:a.user_id}};
-    return `${b64urlEncode(header)}.${b64urlEncode(payload)}.`;
-  }
-  function codexAuth(a){return {auth_mode:'chatgpt', OPENAI_API_KEY:null, tokens:{id_token:a.id_token||a.access_token, access_token:a.access_token||a.id_token, refresh_token:a.refresh_token||'', account_id:a.account_id||''}, last_refresh:a.last_refresh||nowIso()};}
+  const canExportCodex=a=>a.type==='oauth' && Boolean(a.access_token && a.id_token && a.access_token !== a.id_token);
+  function codexAuth(a){return {auth_mode:'chatgpt', OPENAI_API_KEY:null, tokens:{id_token:a.id_token||'', access_token:a.access_token||'', refresh_token:a.refresh_token||'', account_id:a.account_id||''}, last_refresh:a.last_refresh||nowIso()};}
   function sub2apiAccount(a,i=0){
     if(a.type==='api_key') return {name:a.name||`openai-api-key-${i+1}`, platform:'openai', type:'api_key', credentials:{api_key:a.api_key||'', base_url:a.base_url||'https://api.openai.com/v1'}, concurrency:a.concurrency??30, priority:a.priority??1, rate_multiplier:a.rate_multiplier??1, auto_pause_on_expired:a.auto_pause_on_expired??true, extra:{...cleanExtra(a.extra), import_source:'ai-account-converter', token_fingerprint:tokenFingerprint(a.api_key)}};
-    return {name:a.name||`codex-chatgpt-${i+1}`, platform:'openai', type:'oauth', auth_mode:'chatgpt', credentials:{id_token:a.id_token||syntheticIdToken(a), access_token:a.access_token||a.id_token, refresh_token:a.refresh_token||'', account_id:a.account_id||'', chatgpt_user_id:a.user_id||'', email:a.email||'', client_id:a.client_id||'', last_refresh:a.last_refresh||nowIso()}, concurrency:a.concurrency??30, priority:a.priority??1, rate_multiplier:a.rate_multiplier??1, auto_pause_on_expired:a.auto_pause_on_expired??true, extra:{...cleanExtra(a.extra), import_source:'ai-account-converter', token_fingerprint:tokenFingerprint(a.access_token||a.api_key)}};
+    return {name:a.name||`codex-chatgpt-${i+1}`, platform:'openai', type:'oauth', auth_mode:'chatgpt', credentials:{id_token:a.id_token||'', access_token:a.access_token||'', refresh_token:a.refresh_token||'', account_id:a.account_id||'', chatgpt_user_id:a.user_id||'', email:a.email||'', client_id:a.client_id||'', last_refresh:a.last_refresh||nowIso()}, concurrency:a.concurrency??30, priority:a.priority??1, rate_multiplier:a.rate_multiplier??1, auto_pause_on_expired:a.auto_pause_on_expired??true, extra:{...cleanExtra(a.extra), import_source:'ai-account-converter', token_fingerprint:tokenFingerprint(a.access_token||a.api_key)}};
   }
-  function webSessionDraft(a){return {WARNING_BANNER:WARN, user:{id:a.user_id||'', name:a.name||'', email:a.email||'', idp:'unknown'}, expires:a.expires||'', account:{id:a.account_id||'', planType:a.plan||'', structure:'workspace'}, accessToken:a.access_token||a.id_token||'', authProvider:'openai', sessionToken:a.session_token||'', rumViewTags:{light_account:{fetched:false}}, _note:'由其他格式反推的 web session 草稿；缺少原始 sessionToken 时不能作为浏览器完整会话。'};}
-  function genericOAuth(a){return {platform:a.platform, type:a.type, auth_mode:a.auth_mode, id_token:a.id_token||a.access_token, access_token:a.access_token||a.id_token, refresh_token:a.refresh_token||'', account_id:a.account_id||'', chatgpt_user_id:a.user_id||'', email:a.email||'', client_id:a.client_id||'', expires:a.expires||'', last_refresh:a.last_refresh||nowIso()};}
+  function webSessionDraft(a){return {WARNING_BANNER:WARN, user:{id:a.user_id||'', name:a.name||'', email:a.email||'', idp:'unknown'}, expires:a.expires||'', account:{id:a.account_id||'', planType:a.plan||'', structure:'workspace'}, accessToken:a.access_token||'', authProvider:'openai', sessionToken:a.session_token||'', rumViewTags:{light_account:{fetched:false}}, _note:'由其他格式反推的 web session 草稿；缺少原始 sessionToken 时不能作为浏览器完整会话。'};}
+  function genericOAuth(a){return {platform:a.platform, type:a.type, auth_mode:a.auth_mode, id_token:a.id_token||'', access_token:a.access_token||'', refresh_token:a.refresh_token||'', account_id:a.account_id||'', chatgpt_user_id:a.user_id||'', email:a.email||'', client_id:a.client_id||'', expires:a.expires||'', last_refresh:a.last_refresh||nowIso()};}
   function envValue(value){
     value=String(value);
     if(/[\r\n\0]/.test(value)) throw new Error('multiline credential');
@@ -189,7 +185,7 @@
     const files={};
     accs.forEach((a,i)=>{
       const prefix=`${String(i+1).padStart(2,'0')}-${safeName(a.name,i+1)}`;
-      if(a.type==='oauth') files[`${prefix}/codex-auth.json`]=json(codexAuth(a));
+      if(canExportCodex(a)) files[`${prefix}/codex-auth.json`]=json(codexAuth(a));
       files[`${prefix}/sub2api-account.json`]=json(sub2apiAccount(a,i));
       files[`${prefix}/oauth-or-api.json`]=json(a.type==='oauth'?genericOAuth(a):proxyJson(a));
       files[`${prefix}/env.txt`]=envOut([a]);
@@ -234,10 +230,10 @@
       duplicates:duplicateGroups(canon.accounts), warnings:canon.warnings, hints:canon.hints};
   }
   function convertAll(canon){
-    const accs=canon.accounts; const firstAcc=accs[0]; const oauths=accs.filter(a=>a.type==='oauth');
+    const accs=canon.accounts; const firstAcc=accs[0]; const oauths=accs.filter(a=>a.type==='oauth'); const codexAccounts=oauths.filter(canExportCodex);
     const outputs=[];
-    if(oauths.length) outputs.push({id:'codex-auth', title:'Codex auth.json（第一个）', desc:'Codex 当前登录通常单账号，默认取第一个 OAuth', filename:'codex-auth.json', content:json(codexAuth(oauths[0]))});
-    if(oauths.length>1) outputs.push({id:'codex-auth-list', title:'Codex auth 批量数组', desc:'每个 OAuth 账号一个 auth.json 对象', filename:'codex-auth-list.json', content:json(oauths.map(codexAuth))});
+    if(codexAccounts.length) outputs.push({id:'codex-auth', title:'Codex auth.json（第一个）', desc:'Codex 当前登录通常单账号，默认取第一个 OAuth', filename:'codex-auth.json', content:json(codexAuth(codexAccounts[0]))});
+    if(codexAccounts.length>1) outputs.push({id:'codex-auth-list', title:'Codex auth 批量数组', desc:'每个 OAuth 账号一个 auth.json 对象', filename:'codex-auth-list.json', content:json(codexAccounts.map(codexAuth))});
     if(accs.length>1) outputs.push({id:'batch-files-pack', title:'批量文件包 JSON', desc:'按账号拆分多个文件内容，适合手动另存', filename:'batch-files-pack.json', content:json(filesPack(accs))});
     outputs.push({id:'sub2api', title:'sub2api 完整导出', desc:'accounts 数组，支持 OAuth/API Key 多账号', filename:'sub2api.json', content:json({exported_at:nowIso(), proxies:[], accounts:accs.map(sub2apiAccount)})});
     outputs.push({id:'sub2api-single', title:'sub2api 单账号（第一个）', desc:'单个 account 对象', filename:'sub2api-account.json', content:json(sub2apiAccount(firstAcc,0))});

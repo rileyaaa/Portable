@@ -2747,20 +2747,24 @@ function Assert-EnvValue {
 }
 
 function Resolve-HttpBaseUrl {
-    param([string]$Name, [string]$Value)
-    if ([string]::IsNullOrWhiteSpace($Value)) {
-        Write-Host "$Name 不能为空。" -ForegroundColor Red
-        exit 1
-    }
+    param([string]$Name, [string]$Value, [switch]$RequireSecureTransport)
     try {
+        if ([string]::IsNullOrWhiteSpace($Value)) { throw "empty" }
         $uri = [System.Uri]$Value.Trim()
-        if (-not $uri.IsAbsoluteUri -or $uri.Scheme -notin @("http","https") -or [string]::IsNullOrWhiteSpace($uri.Host)) { throw "invalid" }
-        if (-not [string]::IsNullOrWhiteSpace($uri.UserInfo)) { throw "credentials in URL are not allowed" }
-        return $uri.AbsoluteUri.TrimEnd('/')
+        if (-not $uri.IsAbsoluteUri -or $uri.Scheme -notin @("http","https") -or
+            [string]::IsNullOrWhiteSpace($uri.Host) -or $uri.UserInfo -or
+            $Value.Contains('?') -or $Value.Contains('#')) { throw "invalid" }
     } catch {
-        Write-Host "$Name 必须是合法的 http/https 绝对 URL，且 URL 中不能内嵌账号密码：$Value" -ForegroundColor Red
-        exit 1
+        throw "$Name 需要合法的 http/https 絕對 URL，不可內嵌帳密、查詢參數或片段。"
     }
+    if ($RequireSecureTransport -and $uri.Scheme -eq "http") {
+        # Keep the allowlist identical to the literal IPs always in NO_PROXY.
+        $hostText = $uri.DnsSafeHost.Trim([char[]]'[]')
+        if ($hostText -notin @("127.0.0.1", "::1")) {
+            throw "$Name 使用 API Key 時必須是 HTTPS；只有本機迴路 IP 可使用 HTTP。"
+        }
+    }
+    return $uri.AbsoluteUri.TrimEnd('/')
 }
 
 function Assert-TomlInlineTable {
@@ -3540,7 +3544,7 @@ switch ($ProviderMode) {
 
     "custom_provider" {
         Assert-EnvValue "OPENAI_API_KEY" $env:OPENAI_API_KEY @("在这里填写你的中转Key")
-        $resolvedBaseUrl = Resolve-HttpBaseUrl -Name "CODEX_BASE_URL" -Value $env:CODEX_BASE_URL
+        $resolvedBaseUrl = Resolve-HttpBaseUrl -Name "CODEX_BASE_URL" -Value $env:CODEX_BASE_URL -RequireSecureTransport
         $env:CODEX_BASE_URL = $resolvedBaseUrl
         $env:OPENAI_BASE_URL = $resolvedBaseUrl
         $TomlBaseUrl = Convert-ToTomlString $resolvedBaseUrl

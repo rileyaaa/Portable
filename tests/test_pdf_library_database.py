@@ -7,7 +7,6 @@ import sqlite3
 import stat
 import sys
 import subprocess
-import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -96,7 +95,7 @@ class PdfLibraryDatabaseTests(unittest.TestCase):
             self.assertEqual(connection.execute('PRAGMA application_id').fetchone()[0], self.module.APPLICATION_ID)
             self.assertEqual(connection.execute('PRAGMA journal_mode').fetchone()[0], 'delete')
             names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            self.assertEqual(names, {'documents', 'pages'})
+            self.assertEqual(names, {'documents', 'pages', 'library_settings', 'pending_output'})
         finally:
             connection.close()
 
@@ -138,9 +137,10 @@ class PdfLibraryDatabaseTests(unittest.TestCase):
 
 
     def test_database_snapshot_uses_owned_inherited_scratch_and_cleans_up(self):
-        self.prepare_database([], application_id=self.module.APPLICATION_ID)
+        with closing(self.module._database(self.library, create=True)):
+            pass
         scratch = self.package / 'tmp'
-        scratch.mkdir()
+        scratch.mkdir(exist_ok=True)
         sentinel = scratch / 'unrelated.txt'
         sentinel.write_bytes(b'keep')
         before = self.database.read_bytes()
@@ -157,8 +157,8 @@ class PdfLibraryDatabaseTests(unittest.TestCase):
         with mock.patch.object(self.module.tempfile, 'TemporaryDirectory',
                                side_effect=AssertionError('legacy private ACL directory')), \
                 mock.patch.object(self.module.shutil, 'copyfile', side_effect=copy):
-            with closing(self.module._database(self.library)) as connection:
-                self.assertEqual(connection.execute('PRAGMA query_only').fetchone()[0], 1)
+            with closing(self.module._database(self.library, create=True)) as connection:
+                self.assertEqual(connection.execute('PRAGMA application_id').fetchone()[0], self.module.APPLICATION_ID)
         self.assertEqual(len(owned), 1)
         self.assertFalse(owned[0].exists())
         self.assertEqual(self.database.read_bytes(), before)
@@ -268,7 +268,7 @@ class PdfLibraryDatabaseTests(unittest.TestCase):
         pdf.write_bytes(b'synthetic PDF fixture; not parsed or executed')
         return source, pdf
 
-    def _build_with_stub_renderer(self, source, callback=None):
+    def _build_with_stub_renderer(self, source, callback=None, *, prune=False):
         page = dict(page=1, markdown='## PDF 第 1 页\n\nSynthetic text\n',
                     text_total=14, text_matched=14, code_total=0, code_matched=0,
                     ocr_status='not-flagged', ocr_reason='synthetic', images=0,
@@ -277,13 +277,13 @@ class PdfLibraryDatabaseTests(unittest.TestCase):
         def render(_file, **_kwargs):
             if callback is not None:
                 callback()
-            return [page]
+            return [dict(page, markdown=page['markdown'] + _file.read_text() + '\n')]
 
         fake_pdf = SimpleNamespace(VersionBind='fixture')
         fake_formatter = SimpleNamespace(__version__='fixture')
         with mock.patch.object(self.module, '_dependencies', return_value=(fake_pdf, fake_formatter)), \
              mock.patch.object(self.module, '_render_document', side_effect=render):
-            return self.module.build_library(source, self.library)
+            return self.module.build_library(source, self.library, prune=prune)
 
     def test_new_markdown_arriving_during_render_is_preserved(self):
         source, _ = self._synthetic_pdf()
@@ -402,7 +402,7 @@ class PdfLibraryDatabaseTests(unittest.TestCase):
 
         with mock.patch.object(self.module, '_check_owned_output', side_effect=edit_after_first_check):
             with self.assertRaisesRegex(ValueError, 'removed/edited'):
-                self._build_with_stub_renderer(source)
+                self._build_with_stub_renderer(source, prune=True)
         self.assertGreaterEqual(checks, 2)
         self.assertEqual(output.read_bytes(), manual_edit)
         with closing(sqlite3.connect(self.database)) as connection:
@@ -415,12 +415,63 @@ class PdfLibraryDatabaseTests(unittest.TestCase):
         pdf.write_bytes(b'changed synthetic source')
         self.assertEqual(self._build_with_stub_renderer(source)['reused'], 0)
         pdf.unlink()
-        summary = self._build_with_stub_renderer(source)
+        self.assertEqual(self._build_with_stub_renderer(source)['removed'], 0)
+        summary = self._build_with_stub_renderer(source, prune=True)
         self.assertEqual(summary['removed'], 1)
         self.assertEqual(summary['documents'], 0)
         self.assertFalse((self.library / 'manuals/synthetic.md').exists())
 
 
+
+    def test_single_file_and_recovery_use_the_registered_relative_path(self):
+        source, pdf = self._synthetic_pdf()
+        nested = source / 'nested'
+        nested.mkdir()
+        extra = nested / pdf.name
+        extra.write_text('nested original marker')
+        self._build_with_stub_renderer(source)
+        top = self.library / 'manuals/synthetic.md'
+        old = top.read_bytes()
+        output = self.library / 'manuals/nested/synthetic.md'
+        extra.write_text('nested changed marker')
+        real_write = self.module._write
+
+        def stop_after_write(path, text, **kwargs):
+            real_write(path, text, **kwargs)
+            if path == output:
+                raise OSError('synthetic interruption after Markdown publication')
+
+        with mock.patch.object(self.module, '_write', side_effect=stop_after_write):
+            with self.assertRaisesRegex(OSError, 'synthetic interruption'):
+                self._build_with_stub_renderer(extra)
+        self.assertIn('nested changed marker', output.read_text('utf-8'))
+        with self.assertRaisesRegex(ValueError, 'Interrupted PDF build'):
+            self.module.verify_library(self.library)
+        result = self._build_with_stub_renderer(extra)
+        self.assertEqual(result['documents'], 2)
+        self.assertEqual(result['reused'], 1)
+        self.assertEqual(top.read_bytes(), old)
+        self.assertIn('nested changed marker',
+                      self.module.read_pages(self.library, 'nested/synthetic.pdf', [1]))
+        self.assertEqual(self.module.verify_library(self.library)['documents'], 2)
+        with self.assertRaisesRegex(ValueError, '--prune'):
+            self._build_with_stub_renderer(extra, prune=True)
+
+    def test_plain_read_does_not_copy_index_and_paginates_a_long_page(self):
+        source, pdf = self._synthetic_pdf()
+        self._build_with_stub_renderer(source)
+        text = 'a' * 40960 + 'end-of-page'
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.execute('UPDATE pages SET markdown=?', (text,))
+            connection.commit()
+        with mock.patch.object(self.module.shutil, 'copyfile',
+                               side_effect=AssertionError('Full database copy on ordinary read')):
+            first = self.module.read_pages(self.library, pdf.name, [1], 40000)
+            offset = int(first.rsplit('--offset ', 1)[1].split()[0])
+            second = self.module.read_pages(self.library, pdf.name, [1], 40000, offset)
+            self.assertEqual(first[:offset] + second, text)
+            self.assertLessEqual(len(first), 40000)
+            self.assertTrue(self.module.search_library(self.library, 'end-of-page'))
 
     def test_rejected_crashed_wal_database_keeps_all_original_files(self):
         self.library.mkdir(parents=True)

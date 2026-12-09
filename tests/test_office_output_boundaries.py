@@ -7,8 +7,12 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
+from xml.etree import ElementTree
+from zipfile import BadZipFile, ZipFile
 
 
 ROOT = Path(__file__).absolute().parents[1]
@@ -83,6 +87,81 @@ class OfficeOutputBoundaryTests(unittest.TestCase):
                 destination.symlink_to(target)
         except (OSError, NotImplementedError) as error:
             self.skipTest(f"Link creation unavailable: {error}")
+
+    def test_docx_redlining_failed_or_unverified_result_preserves_destination(self):
+        script = "home/skills/docx/scripts/accept_changes.py"
+        source = self.package / "source.docx"
+        output = self.package / "result.docx"
+        xml_start = ('<w:document xmlns:w="http://schemas.openxmlformats.org/'
+                     'wordprocessingml/2006/main"><w:body>')
+        xml_end = '</w:body></w:document>'
+
+        def write_docx(target, changed):
+            with ZipFile(target, 'w') as archive:
+                body = '<w:ins><w:r><w:t>fixture</w:t></w:r></w:ins>' if changed else '<w:p/>'
+                archive.writestr('word/document.xml', xml_start + body + xml_end)
+
+        write_docx(source, True)
+        output.write_bytes(b'existing unrelated destination fixture')
+        original = source.read_bytes()
+        previous = output.read_bytes()
+        verify = self.source_function(script, '_assert_no_tracked_changes',
+                                     dict(Path=Path, ZipFile=ZipFile, ElementTree=ElementTree))
+        platform_process = SimpleNamespace(TimeoutExpired=TimeoutError)
+        invocation_result = dict(returncode=0, rewrite=False)
+
+        def invoke(command, **kwargs):
+            staged = Path(command[-1])
+            self.assertNotIn(staged, [source, output])
+            if invocation_result['rewrite']:
+                write_docx(staged, False)
+            return SimpleNamespace(returncode=invocation_result['returncode'], stderr='fixture')
+
+        platform_process.run = invoke
+        accept = self.source_function(script, 'accept_changes', dict(
+            Path=Path, resolve_portable_path=self.helpers.resolve_portable_path,
+            portable_temporary_directory=self.helpers.portable_temporary_directory,
+            get_soffice_env=dict, get_soffice_executable=lambda: 'synthetic-only',
+            _setup_libreoffice_macro=lambda path: True, _assert_no_tracked_changes=verify,
+            os=os, shutil=shutil, subprocess=platform_process, BadZipFile=BadZipFile,
+            ElementTree=ElementTree))
+        self.assertIn('Tracked changes remain', accept(source, output)[1])
+        self.assertEqual(output.read_bytes(), previous)
+        self.assertEqual(source.read_bytes(), original)
+        self.assertIn('Tracked changes remain', accept(source, source)[1])
+        self.assertEqual(source.read_bytes(), original)
+        invocation_result.update(rewrite=True, returncode=1)
+        self.assertIn('LibreOffice failed', accept(source, output)[1])
+        self.assertEqual(output.read_bytes(), previous)
+        invocation_result['returncode'] = 0
+        self.assertIn('Successfully', accept(source, output)[1])
+        verify(output)
+        self.assertEqual(source.read_bytes(), original)
+
+    def test_excel_counts_cell_error_type_not_error_like_text(self):
+        try:
+            from openpyxl import Workbook
+        except ImportError:
+            self.skipTest('openpyxl not available')
+        book = Workbook()
+        sheet = book.active
+        sheet['A1'] = 'Examples: #REF! and #N/A are not actual cell errors'
+        sheet['A2'] = '#DIV/0!'
+        formulas = Workbook()
+        formulas.active['A1'] = '=1/0'
+        formulas.active['A2'] = '=literal but explicit string'
+        formulas.active['A2'].data_type = 's'
+        loads = iter([book, formulas])
+        stamp = iter([1, 2])
+        audit = self.source_function('home/skills/xlsx/scripts/recalc.py', '_recalc_with_profile',
+                                     dict(Path=Path, time=time, _stamp=lambda path: next(stamp),
+                                          setup_libreoffice_macro=lambda *args, **kwargs: ('file:///fake', ''),
+                                          get_soffice_env=dict, get_soffice_executable=lambda: 'synthetic-only',
+                                          load_workbook=lambda *args, **kwargs: next(loads), MAX_LOCATIONS=10,
+                                          subprocess=SimpleNamespace(run=lambda *a, **k: SimpleNamespace(returncode=0))))
+        result = audit('synthetic.xlsx', 'synthetic.xlsx', 30, self.package)
+        self.assertEqual(result['error_summary'], {'#DIV/0!': {'count': 1, 'locations': ['Sheet!A2']}})
+        self.assertEqual(result['total_formulas'], 1)
 
     def test_poppler_accepts_regular_binaries_and_supported_fallback(self):
         directory = self.make_poppler()

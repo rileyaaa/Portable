@@ -229,7 +229,7 @@ const reviewChecks=[
   }],
   ['large vault export round-trips actual encrypted account data',async()=>{
     const fixture=vaultFixture();
-    fixture.element('#inputText').value=JSON.stringify(Array.from({length:24},(_,i)=>({
+    fixture.element('#inputText').value=JSON.stringify(Array.from({length:48},(_,i)=>({
       name:'synthetic-'+i,access_token:'synthetic-'+('a'.repeat(4096)),refresh_token:'synthetic-refresh-'+i,
     })));
     fixture.element('#convertBtn').onclick();

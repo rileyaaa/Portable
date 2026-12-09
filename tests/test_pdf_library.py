@@ -231,7 +231,7 @@ class PdfLibraryTests(unittest.TestCase):
         )
         self.assertEqual(self.markdown_path(Path("first.pdf")).read_bytes(), original_first)
         first.unlink()
-        result = self.module.build_library(self.input, self.library)
+        result = self.module.build_library(self.input, self.library, prune=True)
         self.assertEqual(result["removed"], 1)
         self.assertEqual(result["documents"], 1)
         self.assertFalse(self.markdown_path(Path("first.pdf")).exists())

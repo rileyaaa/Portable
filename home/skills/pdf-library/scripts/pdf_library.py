@@ -190,6 +190,8 @@ def _write(path: Path, text: str, *, expected_sha: str | None = None,
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
         checked(path)
         # Recheck output ownership after staging, just before replacing. Users
         # may edit or create Markdown while an expensive PDF render is running.
@@ -199,7 +201,12 @@ def _write(path: Path, text: str, *, expected_sha: str | None = None,
                                  "refusing to overwrite user changes")
         elif require_absent and path.exists():
             raise ValueError("Refusing to replace an unowned Markdown output")
-        os.replace(temp, path)
+        if require_absent and os.name == "nt":
+            os.rename(temp, path)  # Windows rename is atomic and never replaces a target.
+        elif require_absent:
+            os.link(temp, path)  # No-clobber fallback for the non-Windows test host.
+        else:
+            os.replace(temp, path)
     finally:
         if temp.exists():
             temp.unlink()
@@ -277,7 +284,7 @@ def _database(library: Path, *, create=False, validate_outputs=False):
         if library.exists() and any(library.iterdir()):
             raise ValueError("Refusing an unmanaged, nonempty library directory")
         library.mkdir(parents=True, exist_ok=True)
-    else:
+    elif create or Path(str(db) + "-wal").exists():
         checked(db, exists=True, kind="file")
         with _scratch_directory(ROOT / "tmp", "pdf-ownership-") as staging:
             snapshot = staging / "index.sqlite3"
@@ -296,8 +303,12 @@ def _database(library: Path, *, create=False, validate_outputs=False):
                     # original read/write or changing its persistent journal.
                     # An edited output must leave DB, WAL and SHM bytes intact.
                     probe.row_factory = sqlite3.Row
+                    pending = _pending_document(probe)
                     for row in probe.execute("SELECT document,output_sha FROM documents"):
-                        _check_owned_output(library, row)
+                        if row["document"] != pending:
+                            _check_owned_output(library, row)
+    else:
+        checked(db, exists=True, kind="file")
     connection = sqlite3.connect(db) if create else \
         sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
     try:
@@ -329,6 +340,11 @@ def _database(library: Path, *, create=False, validate_outputs=False):
                 text_total INTEGER, text_matched INTEGER, code_total INTEGER, code_matched INTEGER,
                 ocr_status TEXT, ocr_reason TEXT, images INTEGER, supplement_lines INTEGER,
                 PRIMARY KEY(document,page));
+            CREATE TABLE IF NOT EXISTS library_settings(
+                key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS pending_output(
+                id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL,
+                previous_sha TEXT, next_sha TEXT, payload TEXT);
         """)
         connection.commit()
         return connection
@@ -504,20 +520,133 @@ def _reports(library: Path, connection, summary: dict) -> None:
         _write(library / name, "\n".join(lines) + "\n")
 
 
+def _pending_document(connection):
+    if not connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_output'"
+    ).fetchone():
+        return None  # Library created before the recovery journal existed.
+    row = connection.execute("SELECT document FROM pending_output WHERE id=1").fetchone()
+    return row[0] if row else None
+
+
+def _document_text(name, pages):
+    return "# " + Path(name).stem + "\n\n" + "\n".join(page["markdown"] for page in pages)
+
+
+def _journal_output(library, connection, name, previous, digest=None, signature=None, pages=None):
+    payload = next_sha = None
+    if pages is not None:
+        text = _document_text(name, pages)
+        check_markdown(text)
+        next_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        payload = json.dumps([digest, signature, pages], ensure_ascii=False)
+    previous_sha = previous["output_sha"] if previous is not None else None
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        row = connection.execute("SELECT * FROM documents WHERE document=?", (name,)).fetchone()
+        if (tuple(row) if row else None) != (tuple(previous) if previous else None):
+            raise ValueError("Document changed in a concurrent build; retry")
+        if row is not None:
+            _check_owned_output(library, row)
+        elif _output(library, name).exists():
+            raise ValueError("Refusing to replace an unowned Markdown output")
+        connection.execute("INSERT INTO pending_output VALUES(1,?,?,?,?)",
+                           (name, previous_sha, next_sha, payload))
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+    _recover_output(library, connection)
+
+
+def _recover_output(library, connection):
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        row = connection.execute("SELECT * FROM pending_output WHERE id=1").fetchone()
+        if row is not None:
+            name, old_sha, new_sha, payload = (
+                row["document"], row["previous_sha"], row["next_sha"], row["payload"]
+            )
+            output = _output(library, name)
+            current_sha = sha256(output) if output.is_file() else None
+            indexed = connection.execute("SELECT output_sha FROM documents WHERE document=?",
+                                         (name,)).fetchone()
+            if (indexed[0] if indexed else None) != old_sha:
+                raise ValueError("PDF recovery index differs; no output changed")
+            if current_sha != new_sha and current_sha != old_sha:
+                raise ValueError(f"Generated Markdown was removed/edited: {name}; "
+                                 "restore the owned copy or use a new library")
+            connection.execute("DELETE FROM pages WHERE document=?", (name,))
+            if payload is None:
+                if current_sha is not None:
+                    _check_owned_output(library, {"document": name, "output_sha": old_sha})
+                    output.unlink()
+                connection.execute("DELETE FROM documents WHERE document=?", (name,))
+            else:
+                digest, signature, pages = json.loads(payload)
+                text = _document_text(name, pages)
+                check_markdown(text)
+                if hashlib.sha256(text.encode("utf-8")).hexdigest() != new_sha:
+                    raise ValueError("PDF recovery payload does not match its digest")
+                if current_sha != new_sha:
+                    _write(output, text, expected_sha=old_sha, require_absent=old_sha is None)
+                for page in pages:
+                    connection.execute(
+                        "INSERT INTO pages VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (name, page["page"], page["markdown"], page["text_total"],
+                         page["text_matched"], page["code_total"], page["code_matched"],
+                         page["ocr_status"], page["ocr_reason"], page["images"],
+                         page["supplement_lines"]),
+                    )
+                connection.execute("INSERT OR REPLACE INTO documents VALUES(?,?,?,?,?)",
+                                   (name, digest, new_sha, signature, len(pages)))
+            connection.execute("DELETE FROM pending_output WHERE id=1")
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+
+
 def build_library(input_path: Path, library_path: Path, *, ocr="none",
-                  language="eng", strict=False) -> dict:
+                  language="eng", strict=False, prune=False) -> dict:
     if ocr not in ("none", "auto", "all"):
         raise ValueError("OCR must be none, auto or all")
     source = checked(input_path, exists=True)
     library = checked(library_path)
     if source == library or library.is_relative_to(source) or source.is_relative_to(library):
         raise ValueError("Source and library must be separate directories")
+    if prune and not source.is_dir():
+        raise ValueError("--prune requires the previously registered source directory")
     items = _pdfs(source)
     pymupdf, formatter = _dependencies()
     signature = json.dumps([SCHEMA, pymupdf.VersionBind, formatter.__version__, ocr, language])
     connection = _database(library, create=True, validate_outputs=True)
     reused = removed = 0
     try:
+        connection.execute("BEGIN IMMEDIATE")
+        settings = connection.execute(
+            "SELECT value FROM library_settings WHERE key='source_root'"
+        ).fetchone()
+        if settings is None:
+            if prune:
+                raise ValueError("Run a non-pruning build before pruning this source")
+            if source.is_file() and connection.execute("SELECT 1 FROM documents LIMIT 1").fetchone():
+                raise ValueError("Register this existing library with its original source directory first")
+            source_root = source if source.is_dir() else source.parent
+            connection.execute(
+                "INSERT INTO library_settings VALUES('source_root',?)",
+                (source_root.relative_to(ROOT).as_posix(),)
+            )
+        else:
+            source_root = checked(ROOT / settings[0])
+            if source.is_file():
+                if not source.is_relative_to(source_root):
+                    raise ValueError("PDF is outside the library's registered source directory")
+                items = [(source.relative_to(source_root).as_posix(), source)]
+            elif source_root != source:
+                raise ValueError("Use the library's registered source directory")
+        connection.commit()
+        _recover_output(library, connection)
         old = {row["document"]: row for row in connection.execute("SELECT * FROM documents")}
         for row in old.values():
             _check_owned_output(library, row)
@@ -533,35 +662,14 @@ def build_library(input_path: Path, library_path: Path, *, ocr="none",
                     previous["signature"] == signature and not retry_ocr):
                 reused += 1
                 continue
-            output = _output(library, name)
-            if previous is None and output.exists():
-                raise ValueError("Refusing to replace an unowned Markdown output")
             pages = _render_document(path, ocr=ocr, language=language)
-            text = "# " + Path(name).stem.replace("\n", " ") + "\n\n" + \
-                "\n".join(page["markdown"] for page in pages)
-            check_markdown(text)
-            _write(output, text,
-                   expected_sha=previous["output_sha"] if previous is not None else None,
-                   require_absent=previous is None)
-            connection.execute("DELETE FROM pages WHERE document=?", (name,))
-            for page in pages:
-                connection.execute(
-                    "INSERT INTO pages VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    (name, page["page"], page["markdown"], page["text_total"],
-                     page["text_matched"], page["code_total"], page["code_matched"],
-                     page["ocr_status"], page["ocr_reason"], page["images"],
-                     page["supplement_lines"]),
-                )
-            connection.execute("INSERT OR REPLACE INTO documents VALUES(?,?,?,?,?)",
-                               (name, digest, sha256(output), signature, len(pages)))
-            connection.commit()
-        for name in old.keys() - current:
-            _check_owned_output(library, old[name])
-            _output(library, name).unlink()
-            connection.execute("DELETE FROM pages WHERE document=?", (name,))
-            connection.execute("DELETE FROM documents WHERE document=?", (name,))
-            removed += 1
-        connection.commit()
+            if sha256(path) != digest:
+                raise ValueError(f"Source PDF changed during conversion; retry: {name}")
+            _journal_output(library, connection, name, previous, digest, signature, pages)
+        if prune:
+            for name in sorted(old.keys() - current):
+                _journal_output(library, connection, name, old[name])
+                removed += 1
         summary = _summary(connection)
         summary.update(reused=reused, removed=removed)
         _reports(library, connection, summary)
@@ -595,9 +703,11 @@ def search_library(library: Path, query: str, limit=5, max_chars=800) -> list[di
         connection.close()
 
 
-def read_pages(library: Path, document: str, pages: list[int], max_chars=12000) -> str:
+def read_pages(library: Path, document: str, pages: list[int], max_chars=12000, offset=0) -> str:
     if not pages or len(pages) > 10 or any(page < 1 for page in pages):
         raise ValueError("Read 1..10 positive page numbers per request")
+    if offset < 0:
+        raise ValueError("Read offset must be nonnegative")
     if not 80 <= max_chars <= 40000:
         raise ValueError("Read character limit must be 80..40000")
     connection = _database(checked(library, exists=True, kind="dir"))
@@ -611,9 +721,16 @@ def read_pages(library: Path, document: str, pages: list[int], max_chars=12000) 
                 raise ValueError(f"Unknown document/page: {document}, {page}")
             result.append(row[0])
         text = "\n".join(result)
-        warning = "\n\n[输出已截断；请缩小页范围继续读取，不能据此声称已读完整页。]\n"
-        return text if len(text) <= max_chars else \
-            text[:max_chars - len(warning)] + warning
+        if offset > len(text):
+            raise ValueError("Read offset exceeds the selected text")
+        if len(text) - offset <= max_chars:
+            return text[offset:]
+        end = offset + max_chars - 1
+        while True:
+            warning = f"\n\n[输出已截断；用 --offset {end} 和相同页码续读。]\n"
+            if end - offset + len(warning) <= max_chars:
+                return text[offset:end] + warning
+            end = offset + max_chars - len(warning)
     finally:
         connection.close()
 
@@ -622,6 +739,8 @@ def verify_library(library: Path) -> dict:
     library = checked(library, exists=True, kind="dir")
     connection = _database(library)
     try:
+        if _pending_document(connection) is not None:
+            raise ValueError("Interrupted PDF build; rerun build to finish recovery before verification")
         for row in connection.execute("SELECT * FROM documents"):
             _check_owned_output(library, row)
             text = _output(library, row["document"]).read_text(encoding="utf-8")
@@ -696,6 +815,7 @@ def main(argv=None) -> int:
     build.add_argument("--ocr", choices=("none", "auto", "all"), default="none")
     build.add_argument("--language", default="eng")
     build.add_argument("--strict", action="store_true")
+    build.add_argument("--prune", action="store_true")
     search = commands.add_parser("search")
     search.add_argument("--library", type=Path, required=True)
     search.add_argument("--query", required=True)
@@ -706,6 +826,7 @@ def main(argv=None) -> int:
     read.add_argument("--document", required=True)
     read.add_argument("--pages", type=int, nargs="+", required=True)
     read.add_argument("--max-chars", type=int, default=12000)
+    read.add_argument("--offset", type=int, default=0)
     export = commands.add_parser("export")
     export.add_argument("--library", type=Path, required=True)
     export.add_argument("--output", type=Path, required=True)
@@ -717,11 +838,11 @@ def main(argv=None) -> int:
     try:
         if args.command == "build":
             result = build_library(args.input, args.library, ocr=args.ocr,
-                                   language=args.language, strict=args.strict)
+                                   language=args.language, strict=args.strict, prune=args.prune)
         elif args.command == "search":
             result = search_library(args.library, args.query, args.limit, args.max_chars)
         elif args.command == "read":
-            print(read_pages(args.library, args.document, args.pages, args.max_chars))
+            print(read_pages(args.library, args.document, args.pages, args.max_chars, args.offset))
             return 0
         elif args.command == "export":
             audit = verify_library(args.library)

@@ -20,6 +20,7 @@ if ($ParseErrors.Count -gt 0) {
 # start a client, or write package state from this platform-independent test.
 $FunctionNames = @(
     'Convert-ToTomlBool',
+    'Resolve-HttpBaseUrl',
     'Normalize-ReasoningEffortValue',
     'Get-ModelReasoningMenuInfo',
     'Get-BundledModelsResponse',
@@ -215,6 +216,22 @@ try {
             Assert-Equal (Normalize-ReasoningEffortValue $Value.ToUpperInvariant()) $Value $Value
         }
         Assert-Equal (Normalize-ReasoningEffortValue ' ProviderEffort ') 'ProviderEffort' 'Custom effort'
+    }
+    Test-Case 'API key endpoints require HTTPS except for loopback IPs' {
+        foreach ($url in @('https://example.invalid/v1', 'http://127.0.0.1:11434/v1', 'http://[::1]:11434/v1')) {
+            Assert-Equal (Resolve-HttpBaseUrl 'CODEX_BASE_URL' $url -RequireSecureTransport) $url 'Safe endpoint'
+        }
+        foreach ($url in @('http://example.invalid/v1', 'http://192.0.2.8/v1',
+                           'https://alice:synthetic-secret@example.invalid/v1',
+                           'https://example.invalid/v1?key=synthetic-secret')) {
+            $Rejected = $false
+            try { $null = Resolve-HttpBaseUrl 'CODEX_BASE_URL' $url -RequireSecureTransport }
+            catch {
+                $Rejected = $true
+                Assert-True (-not $_.Exception.Message.Contains('synthetic-secret')) 'Never echo input credentials'
+            }
+            Assert-True $Rejected 'Unsafe endpoint rejected'
+        }
     }
     Test-Case 'third-party reasoning remains unspecified by default' {
         Set-TestModels $null

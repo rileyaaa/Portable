@@ -223,13 +223,10 @@ def _recalc_with_profile(filename, abs_path, timeout, profile_dir: Path):
                 continue
             for row in ws.iter_rows():
                 for cell in row:
-                    if cell.value is not None and isinstance(cell.value, str):
-                        for err in excel_errors:
-                            if err in cell.value:
-                                location = f"{sheet_name}!{cell.coordinate}"
-                                error_details[err].append(location)
-                                total_errors += 1
-                                break
+                    if cell.data_type == "e":
+                        location = f"{sheet_name}!{cell.coordinate}"
+                        error_details.setdefault(str(cell.value), []).append(location)
+                        total_errors += 1
 
         result = {
             "status": "success" if total_errors == 0 else "errors_found",
@@ -254,11 +251,7 @@ def _recalc_with_profile(filename, abs_path, timeout, profile_dir: Path):
                 continue
             for row in ws.iter_rows():
                 for cell in row:
-                    if (
-                        cell.value
-                        and isinstance(cell.value, str)
-                        and cell.value.startswith("=")
-                    ):
+                    if cell.data_type == "f":
                         formula_count += 1
         wb_formulas.close()
 

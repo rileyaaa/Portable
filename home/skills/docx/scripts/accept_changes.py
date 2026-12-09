@@ -5,9 +5,12 @@ Requires LibreOffice (soffice) to be installed.
 
 import argparse
 import logging
+import os
 import shutil
 import subprocess
 from pathlib import Path
+from xml.etree import ElementTree
+from zipfile import BadZipFile, ZipFile
 
 from office.helpers import portable_temporary_directory, resolve_portable_path
 from office.soffice import get_soffice_env, get_soffice_executable
@@ -45,54 +48,80 @@ def accept_changes(
     if not input_path.exists():
         return None, f"Error: Input file not found: {input_file}"
 
-    if not input_path.suffix.lower() == ".docx":
+    if input_path.suffix.lower() != ".docx":
         return None, f"Error: Input file is not a DOCX file: {input_file}"
+    if output_path.suffix.lower() != ".docx":
+        return None, f"Error: Output file must have a .docx extension: {output_file}"
 
+    # Work only on a staged copy. On timeout, invalid XML or residual tracked
+    # changes, keep the prior destination (including an in-place input) intact.
     try:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        if input_path != output_path:
-            shutil.copy2(input_path, output_path)
-    except Exception as e:
-        return None, f"Error: Failed to copy input file to output location: {e}"
-
-    # TEMP/TMP are pinned to Codex\tmp by the portable launcher. A unique profile
-    # avoids both host /tmp leakage on Windows and concurrent LibreOffice profile races.
-    with portable_temporary_directory(prefix="libreoffice_docx_profile_") as profile_dir:
-        profile_path = Path(profile_dir).resolve()
-        if not _setup_libreoffice_macro(profile_path):
-            return None, "Error: Failed to setup LibreOffice macro"
-
-        cmd = [
-            get_soffice_executable(),
-            "--headless",
-            f"-env:UserInstallation={profile_path.as_uri()}",
-            "--norestore",
-            "vnd.sun.star.script:Standard.Module1.AcceptAllTrackedChanges?language=Basic&location=application",
-            str(output_path.absolute()),
-        ]
-
-        try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-                env=get_soffice_env(),
-            )
-        except subprocess.TimeoutExpired:
-            return (
-                None,
-                "Error: LibreOffice timed out while accepting tracked changes; completion could not be verified",
-            )
-
-    if result.returncode != 0:
-        return None, f"Error: LibreOffice failed: {result.stderr}"
+        with portable_temporary_directory(prefix="libreoffice_docx_") as temporary:
+            scratch = Path(temporary)
+            profile_path = scratch / "profile"
+            staged = scratch / "working.docx"
+            shutil.copyfile(input_path, staged)
+            if not _setup_libreoffice_macro(profile_path):
+                return None, "Error: Failed to setup LibreOffice macro"
+            cmd = [
+                get_soffice_executable(),
+                "--headless",
+                f"-env:UserInstallation={profile_path.as_uri()}",
+                "--norestore",
+                "vnd.sun.star.script:Standard.Module1.AcceptAllTrackedChanges?language=Basic&location=application",
+                str(staged),
+            ]
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30,
+                                    check=False, env=get_soffice_env())
+            if result.returncode != 0:
+                return None, f"Error: LibreOffice failed: {result.stderr}"
+            _assert_no_tracked_changes(staged)
+            output_path = resolve_portable_path(output_file, must_exist=False)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path = resolve_portable_path(output_file, must_exist=False)
+            os.replace(staged, output_path)
+    except subprocess.TimeoutExpired:
+        return None, "Error: LibreOffice timed out while accepting tracked changes"
+    except (OSError, RuntimeError, BadZipFile, ElementTree.ParseError, ValueError) as error:
+        return None, f"Error: Cannot confirm clean DOCX output: {error}"
 
     return (
         None,
         f"Successfully accepted all tracked changes: {input_file} -> {output_file}",
     )
+
+
+def _assert_no_tracked_changes(path: Path) -> None:
+    namespaces = (
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}",
+        "{http://purl.oclc.org/ooxml/wordprocessingml/main}",
+    )
+    revision_tags = {"ins", "del", "delText", "delInstrText", "moveFrom", "moveTo",
+                     "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart",
+                     "moveToRangeEnd", "cellIns", "cellDel", "cellMerge", "numberingChange"}
+    with ZipFile(path) as archive:
+        names = archive.namelist()
+        if len(names) != len(set(names)) or "word/document.xml" not in names:
+            raise ValueError("Invalid DOCX document part inventory")
+        for name in names:
+            if not name.startswith("word/") or not name.endswith(".xml"):
+                continue
+            with archive.open(name) as part:
+                events = iter(ElementTree.iterparse(part, events=("start", "end")))
+                _, root = next(events)
+                if name == "word/document.xml" and root.tag not in {
+                    namespace + "document" for namespace in namespaces
+                }:
+                    raise ValueError("Invalid DOCX main document root")
+                for event, node in events:
+                    if event != "end":
+                        continue
+                    for namespace in namespaces:
+                        if node.tag.startswith(namespace):
+                            local = node.tag[len(namespace):]
+                            if local in revision_tags or local.endswith("PrChange"):
+                                raise ValueError(f"Tracked changes remain in {name}")
+                    node.clear()
 
 
 def _setup_libreoffice_macro(profile_path: Path) -> bool:
