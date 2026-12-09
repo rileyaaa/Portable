@@ -1,0 +1,39 @@
+name: Portable 0.175 exact candidate validation only (draft)
+on:
+  push:
+    branches: [main]
+    paths: ['ci/portable-175-qa/ready-f18f95f6']
+permissions:
+  contents: read
+concurrency:
+  group: portable-175-f18f95f6-one-shot
+  cancel-in-progress: false
+jobs:
+  native:
+    if: github.repository == 'rileyaaa/Portable' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: windows-2022
+    timeout-minutes: 80
+    steps:
+      - name: Read only exact controller and checked marker
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          lfs: false
+      - name: Recreate exact pinned ZIP from Git bundle and official inputs
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP ('portable-175-qa-'+$env:GITHUB_RUN_ID)
+          $kit = Join-Path $PWD 'ci/portable-175-qa'
+          if ((Get-Content -LiteralPath (Join-Path $kit 'ready-f18f95f6') -Raw).Trim() -cne 'f18f95f6c73110017309a72d65a5fa7cf2fbffe1') { throw 'Candidate marker differs.' }
+          python -B (Join-Path $kit 'prepare-candidate.py') --kit $kit --stage $stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Observe owned Windows process tree and exercise the unpacked package
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP ('portable-175-qa-'+$env:GITHUB_RUN_ID)
+          $kit = Join-Path $PWD 'ci/portable-175-qa'
+          & (Join-Path $kit 'trace-and-test.ps1') -Kit $kit -Stage $stage
+          exit $LASTEXITCODE
+
