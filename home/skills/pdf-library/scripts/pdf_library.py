@@ -777,20 +777,56 @@ def export_library(library: Path, destination: Path) -> dict:
         checksum_text = checksum_report.read_text(encoding="utf-8").split(
             "\n## 最近导出的 ZIP（ZIP 外校验）\n", 1
         )[0].rstrip() + "\n"
-        with zipfile.ZipFile(destination, "x", compression=zipfile.ZIP_DEFLATED) as archive:
-            for path in files:
-                if path == checksum_report:
-                    archive.writestr("SHA256.md", checksum_text.encode("utf-8"))
-                else:
-                    archive.write(path, arcname=path.relative_to(library).as_posix())
-        with zipfile.ZipFile(destination) as archive:
-            if archive.testzip() is not None or any(
-                Path(info.filename).suffix.lower() != ".md" for info in archive.infolist()
-            ):
-                raise ValueError("ZIP integrity/type validation failed")
-            for name in archive.namelist():
-                archive.read(name).decode("utf-8")
-        digest = sha256(destination)
+        descriptor, staged_name = tempfile.mkstemp(
+            prefix=".pdf-export-", suffix=".zip.tmp", dir=destination.parent)
+        staged = Path(staged_name)
+        owned = os.fstat(descriptor)
+        try:
+            with os.fdopen(descriptor, "w+b") as stream:
+                with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                    for path in files:
+                        if path == checksum_report:
+                            archive.writestr("SHA256.md", checksum_text.encode("utf-8"))
+                        else:
+                            archive.write(path, arcname=path.relative_to(library).as_posix())
+                stream.flush()
+                os.fsync(stream.fileno())
+                # Verify and hash the exact open staging file instead of
+                # reopening a name that could have been substituted.
+                attested = os.fstat(stream.fileno())
+                expected_names = [path.relative_to(library).as_posix() for path in files]
+                stream.seek(0)
+                with zipfile.ZipFile(stream) as archive:
+                    if (archive.namelist() != expected_names or archive.testzip() is not None
+                            or any(Path(name).suffix.lower() != ".md" for name in expected_names)):
+                        raise ValueError("ZIP integrity/type validation failed")
+                    for name in expected_names:
+                        archive.read(name).decode("utf-8")
+                stream.seek(0)
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            checked(destination)
+            latest = checked(staged, exists=True, kind="file").lstat()
+            if (not os.path.samestat(attested, latest)
+                    or (attested.st_size, attested.st_mtime_ns) !=
+                       (latest.st_size, latest.st_mtime_ns)):
+                raise ValueError("Verified export staging file changed before publication")
+            # Publish only after verification, never clobber a concurrent output.
+            if os.name == "nt":
+                os.rename(staged, destination)  # Windows rename fails if it exists.
+            else:
+                os.link(staged, destination, follow_symlinks=False)
+        finally:
+            checked(staged.parent, exists=True, kind="dir")
+            try:
+                current = staged.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                # POSIX publication temporarily gives the owned inode two names.
+                # Unlink only its exact staging name, never a replacement.
+                if not stat.S_ISREG(current.st_mode) or not os.path.samestat(owned, current):
+                    raise ValueError("Export staging file changed")
+                staged.unlink()
         _write(checksum_report, checksum_text +
                "\n## 最近导出的 ZIP（ZIP 外校验）\n\n" +
                "此摘要写在库目录的报告中，不在 ZIP 内自引用。\n\n" +

@@ -236,6 +236,57 @@ class PdfLibraryTests(unittest.TestCase):
         self.assertEqual(result["documents"], 1)
         self.assertFalse(self.markdown_path(Path("first.pdf")).exists())
 
+    def test_export_validates_before_publish_and_leaves_no_new_file_on_failure(self):
+        self.create_pdf(Path("manual.pdf"), ["synthetic PDF fixture"])
+        self.module.build_library(self.input, self.library)
+        output = self.package / "work" / "export.zip"
+        receipt = self.library / "SHA256.md"
+        original = receipt.read_bytes()
+        with mock.patch.object(zipfile.ZipFile, "testzip", return_value="synthetic-bad.md"):
+            with self.assertRaisesRegex(ValueError, "ZIP integrity"):
+                self.module.export_library(self.library, output)
+        self.assertFalse(output.exists())
+        self.assertEqual(list(output.parent.glob(".pdf-export-*")), [])
+        self.assertEqual(receipt.read_bytes(), original)
+
+    def test_export_does_not_clobber_an_output_created_at_commit(self):
+        self.create_pdf(Path("manual.pdf"), ["synthetic PDF fixture"])
+        self.module.build_library(self.input, self.library)
+        output = self.package / "work" / "export.zip"
+        publish = os.rename if os.name == "nt" else os.link
+        def racing_output(staged, destination, **kwargs):
+            destination.write_bytes(b"unrelated file")
+            return publish(staged, destination, **kwargs)
+        name = "rename" if os.name == "nt" else "link"
+        with mock.patch.object(os, name, side_effect=racing_output):
+            with self.assertRaises(FileExistsError):
+                self.module.export_library(self.library, output)
+        self.assertEqual(output.read_bytes(), b"unrelated file")
+        self.assertEqual(list(output.parent.glob(".pdf-export-*")), [])
+
+    def test_export_rejects_changed_staging_bytes_before_publish(self):
+        self.create_pdf(Path("manual.pdf"), ["synthetic PDF fixture"])
+        self.module.build_library(self.input, self.library)
+        output = self.package / "work" / "export.zip"
+        receipt = self.library / "SHA256.md"
+        original = receipt.read_bytes()
+        checked = self.module.checked
+
+        def change_staged_at_output_check(path, **kwargs):
+            if path == output:
+                pending = list(output.parent.glob(".pdf-export-*"))
+                if pending:
+                    with pending[0].open("ab") as file:
+                        file.write(b"synthetic changed staging fixture")
+            return checked(path, **kwargs)
+
+        with mock.patch.object(self.module, "checked", side_effect=change_staged_at_output_check):
+            with self.assertRaisesRegex(ValueError, "staging file changed"):
+                self.module.export_library(self.library, output)
+        self.assertFalse(output.exists())
+        self.assertEqual(list(output.parent.glob(".pdf-export-*")), [])
+        self.assertEqual(receipt.read_bytes(), original)
+
     def test_same_name_in_distinct_subdirectories_keeps_both_manuals(self):
         self.create_pdf(Path("one") / "manual.pdf", ["FIRST_FOLDER_DOCUMENT text"])
         self.create_pdf(Path("two") / "manual.pdf", ["SECOND_FOLDER_DOCUMENT text"])
