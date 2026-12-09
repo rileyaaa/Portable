@@ -1,11 +1,11 @@
-name: Portable Windows ETW fixture-only calibration (one run)
+name: Portable Windows ETW fixture-only calibration v2 (one run)
 on:
   push:
     branches: [main]
-    paths: ['ci/portable-etw-pilot/calibrate-fixture-once-v1']
+    paths: ['ci/portable-etw-pilot-v2/calibrate-fixture-once-v2']
 permissions: {}
 concurrency:
-  group: portable-etw-fixture-once-v1
+  group: portable-etw-fixture-once-v2
   cancel-in-progress: false
 jobs:
   fixture:
@@ -37,15 +37,16 @@ jobs:
           @'
           import hashlib, json, os, re, stat, struct, subprocess, sys
           from pathlib import Path
+          import runpy
           from urllib.request import Request, HTTPRedirectHandler, ProxyHandler, build_opener
 
           repo="rileyaaa/Portable"
-          manifest_pin="ae0c889a01ee9937b9b86f13fe958d1f3c9ba8c4c92d66ac8d5d8d9ee98f3e43"
-          marker="calibrate-fixture-once-v1"
-          suite={"CALIBRATION-READINESS.md","etw_calibrate.py","etw_evidence.py","etw_native.py",
-                 "pinned_job.py","sqlite_home_gate.py","test_calibration.py","test_sqlite_home_gate.py"}
+          manifest_pin="d37d41569265ebbe937d5c71838c2393fd25295a35df6b614ac0aebb6f5225e0"
+          marker="calibrate-fixture-once-v2"
+          suite={"README.md","etw_calibrate.py","etw_evidence.py","etw_native.py","pinned_job.py",
+                 "scope_readback.py","scope_receipt.py","test_calibration.py","test_scope_readback.py"}
           exenames={"etw_calibrate.py"}
-          manifest="independent-pilot-sha256.json"
+          manifest="pilot-v2-sha256.json"
           sha256=lambda data:hashlib.sha256(data).hexdigest()
           limit=131072
 
@@ -74,7 +75,7 @@ jobs:
                   return d
               expected=json.loads(pin,object_pairs_hook=unique)
               if not isinstance(expected,dict) or set(expected)!=suite:raise ValueError("manifest_scope")
-              if get(opener,remote,marker)!=b"portable-etw-fixture-only-v1\n":
+              if get(opener,remote,marker)!=b"portable-etw-fixture-only-v2\n":
                   raise ValueError("wrong_marker")
               data={}
               for name in sorted(suite):
@@ -105,7 +106,7 @@ jobs:
                        "RUNNER_TEMP","RUNNER_ENVIRONMENT","GITHUB_RUN_ID","GITHUB_ACTIONS")
               env={key:os.environ[key] for key in allowed if key in os.environ}
               env["PATH"]=str(Path(env["SystemRoot"])/"System32")
-              return temp/("portable-etw-pilot-kit-"+run),sha,env
+              return temp/("portable-etw-pilot-v2-kit-"+run),sha,env
 
           def cleanup(kit):
               require_plain(kit,True)
@@ -118,7 +119,7 @@ jobs:
           def main():
               kit,sha,env=verified_environment()
               data=fetch(build_opener(ProxyHandler({}),NoRedirect()),
-                          "https://raw.githubusercontent.com/"+repo+"/"+sha+"/ci/portable-etw-pilot/")
+                          "https://raw.githubusercontent.com/"+repo+"/"+sha+"/ci/portable-etw-pilot-v2/")
               kit.mkdir(exist_ok=False)
               try:
                   for name,body in data.items():
@@ -136,16 +137,15 @@ jobs:
                   except subprocess.TimeoutExpired:
                       stage_receipt("PILOT_DEADLINE",cleanup_of_trace="UNVERIFIED")
                       return 7
-                  lines=result.stdout.splitlines()
-                  if len(lines)!=1 or len(lines[0])>32768 or not lines[0].startswith(b"PORTABLE_ETW_CAL="):
-                      stage_receipt("PILOT_RECEIPT_UNAVAILABLE",exit_code=result.returncode)
+                  verify_report=runpy.run_path(str(kit/"scope_receipt.py"))["parse"]
+                  try:
+                      before,final=verify_report(result.stdout,result.returncode)
+                  except (ValueError,TypeError,KeyError):
+                      stage_receipt("PILOT_RECEIPT_REJECTED",exit_code=result.returncode)
                       return 7
-                  parsed=json.loads(lines[0].split(b"=",1)[1])
-                  if not isinstance(parsed,dict) or parsed.get("product_release")!="NOT_TESTED":
-                      raise ValueError("unexpected_scope")
-                  if (result.returncode==0)!=(parsed.get("stage")=="FIXTURE_CALIBRATED_ONLY"):
-                      raise ValueError("unexpected_scope")
-                  print(lines[0].decode("ascii"),flush=True)
+                  if before is not None:
+                      print("PORTABLE_ETW_CAL="+json.dumps(before,sort_keys=True,separators=(",",":")),flush=True)
+                  print("PORTABLE_ETW_CAL="+json.dumps(final,sort_keys=True,separators=(",",":")),flush=True)
                   return result.returncode
               finally:
                   cleanup(kit)
