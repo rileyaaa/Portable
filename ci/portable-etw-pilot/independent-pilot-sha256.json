@@ -1,0 +1,10 @@
+{
+  "CALIBRATION-READINESS.md": "2b9f20961b4c64e6f8836f78add57c49b4a9ea2a50d834d9bbb7c83edb1f2fe3",
+  "etw_calibrate.py": "c6bab5f40b5d18d7e62feeb0ae90016e3cf256e18e9e269c9f59e8aa870d0038",
+  "etw_evidence.py": "242ccd8e984e90720ee65ca203c9f2aa48880efaec51c936f84dff63bf820aa4",
+  "etw_native.py": "85b41a7ee60616ff3577ae2f35c9869497e5940ec9931f774b080b4d1fb8b465",
+  "pinned_job.py": "6d36dbdbec4b98104b51f985eeba5411a14b030249aff42d0fa616cd2dca05a2",
+  "sqlite_home_gate.py": "1d90338ead3361724cd731b42a248fbbf66a57b6d785a22a911f3cff293d4613",
+  "test_calibration.py": "4435974f3c849211b883c4a964309859ff651317604cbe861bf692e8ffd72dfd",
+  "test_sqlite_home_gate.py": "cd28e4f1363ff6d896b248351683704204af6e6e510a064bed19b09dfd3c6191"
+}

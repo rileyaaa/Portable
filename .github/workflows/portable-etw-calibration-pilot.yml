@@ -1,0 +1,164 @@
+name: Portable Windows ETW fixture-only calibration (one run)
+on:
+  push:
+    branches: [main]
+    paths: ['ci/portable-etw-pilot/calibrate-fixture-once-v1']
+permissions: {}
+concurrency:
+  group: portable-etw-fixture-once-v1
+  cancel-in-progress: false
+jobs:
+  fixture:
+    if: github.repository == 'rileyaaa/Portable' && github.repository_id == '1426337408' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.forced == false && github.run_attempt == '1'
+    runs-on: windows-2022
+    timeout-minutes: 4
+    steps:
+      - name: Verify exact pilot inputs and run only the synthetic ETW fixture
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = (Get-Command python.exe -CommandType Application).Source
+          if (-not $env:RUNNER_TOOL_CACHE) { throw 'Hosted CPython tool cache unavailable.' }
+          $trusted = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TOOL_CACHE 'Python')).TrimEnd('\') + '\'
+          $resolved = [IO.Path]::GetFullPath($python)
+          if (-not $resolved.StartsWith($trusted, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Hosted CPython cache prefix was not selected.'
+          }
+          $relative = $resolved.Substring($trusted.Length).Replace([char]92,[char]47)
+          if ($relative -notmatch '^[0-9]+\.[0-9]+\.[0-9]+/x64/python\.exe$') {
+            throw 'Hosted x64 CPython was not selected.'
+          }
+          $check = $resolved
+          while ($check) {
+            $item = Get-Item -LiteralPath $check -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Untrusted interpreter path.' }
+            $check = [IO.Path]::GetDirectoryName($check)
+          }
+          @'
+          import hashlib, json, os, re, stat, struct, subprocess, sys
+          from pathlib import Path
+          from urllib.request import Request, HTTPRedirectHandler, ProxyHandler, build_opener
+
+          repo="rileyaaa/Portable"
+          manifest_pin="ae0c889a01ee9937b9b86f13fe958d1f3c9ba8c4c92d66ac8d5d8d9ee98f3e43"
+          marker="calibrate-fixture-once-v1"
+          suite={"CALIBRATION-READINESS.md","etw_calibrate.py","etw_evidence.py","etw_native.py",
+                 "pinned_job.py","sqlite_home_gate.py","test_calibration.py","test_sqlite_home_gate.py"}
+          exenames={"etw_calibrate.py"}
+          manifest="independent-pilot-sha256.json"
+          sha256=lambda data:hashlib.sha256(data).hexdigest()
+          limit=131072
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):raise ValueError("unexpected_redirect")
+
+          def stage_receipt(state,**fields):
+              print("PORTABLE_ETW_PILOT_STAGE="+json.dumps(dict(stage=state,**fields),
+                        sort_keys=True,separators=(",",":")),flush=True)
+
+          def get(opener,remote,name):
+              if name not in suite|{manifest,marker}:raise ValueError("unreviewed_input")
+              target=remote+name
+              with opener.open(Request(target,headers={"User-Agent":"Portable-fixture-calibration"}),timeout=8) as r:
+                  if r.geturl()!=target or r.status!=200:raise ValueError("unverified_origin")
+                  return r.read(limit+1)
+
+          def fetch(opener,remote):
+              pin=get(opener,remote,manifest)
+              if sha256(pin)!=manifest_pin:raise ValueError("manifest_digest")
+              def unique(pairs):
+                  d={}
+                  for k,v in pairs:
+                      if k in d:raise ValueError("duplicate_pin")
+                      d[k]=v
+                  return d
+              expected=json.loads(pin,object_pairs_hook=unique)
+              if not isinstance(expected,dict) or set(expected)!=suite:raise ValueError("manifest_scope")
+              if get(opener,remote,marker)!=b"portable-etw-fixture-only-v1\n":
+                  raise ValueError("wrong_marker")
+              data={}
+              for name in sorted(suite):
+                  body=get(opener,remote,name)
+                  if not 0<len(body)<=limit or sha256(body)!=expected[name]:raise ValueError("fixture_digest")
+                  data[name]=body
+              return data
+
+          def require_plain(path,directory):
+              i=path.lstat()
+              kind=stat.S_ISDIR(i.st_mode) if directory else stat.S_ISREG(i.st_mode) and i.st_nlink==1
+              if not kind or stat.S_ISLNK(i.st_mode) or getattr(i,"st_file_attributes",0)&0x400:
+                  raise ValueError("incorrect_scratch_identity")
+
+          def verified_environment():
+              run=os.environ.get("GITHUB_RUN_ID","")
+              sha=os.environ.get("GITHUB_SHA","")
+              if (os.name!="nt" or struct.calcsize("P")!=8 or sys.implementation.name!="cpython"
+                      or sys.version_info<(3,11) or os.environ.get("GITHUB_EVENT_NAME")!="push"
+                      or os.environ.get("GITHUB_REPOSITORY")!=repo or os.environ.get("GITHUB_REPOSITORY_ID")!="1426337408"
+                      or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"
+                      or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted" or os.environ.get("GITHUB_ACTIONS")!="true"
+                      or not re.fullmatch(r"[1-9][0-9]{0,19}",run) or not re.fullmatch(r"[0-9a-f]{40}",sha)):
+                  raise ValueError("incorrect_runner_event")
+              temp=Path(os.environ["RUNNER_TEMP"]).absolute()
+              for q in (*reversed(temp.parents),temp):require_plain(q,True)
+              allowed=("SystemRoot","WINDIR","SystemDrive","ComSpec","PATHEXT","OS","PROCESSOR_ARCHITECTURE",
+                       "RUNNER_TEMP","RUNNER_ENVIRONMENT","GITHUB_RUN_ID","GITHUB_ACTIONS")
+              env={key:os.environ[key] for key in allowed if key in os.environ}
+              env["PATH"]=str(Path(env["SystemRoot"])/"System32")
+              return temp/("portable-etw-pilot-kit-"+run),sha,env
+
+          def cleanup(kit):
+              require_plain(kit,True)
+              current=list(kit.iterdir())
+              if any(x.name not in suite for x in current):raise ValueError("unexpected_source_evidence")
+              for x in current:require_plain(x,False)
+              for x in current:x.unlink()
+              kit.rmdir()
+
+          def main():
+              kit,sha,env=verified_environment()
+              data=fetch(build_opener(ProxyHandler({}),NoRedirect()),
+                          "https://raw.githubusercontent.com/"+repo+"/"+sha+"/ci/portable-etw-pilot/")
+              kit.mkdir(exist_ok=False)
+              try:
+                  for name,body in data.items():
+                      target=kit/name
+                      with target.open("xb") as out:out.write(body)
+                      require_plain(target,False)
+                      if target.read_bytes()!=body:raise ValueError("fixture_staging")
+                  stage_receipt("EXACT_FIXTURE_KIT_STAGED",input_count=len(data),candidate_execution=False)
+                  program=kit/"etw_calibrate.py"
+                  if program.name not in exenames:raise ValueError("unexpected_entry")
+                  try:
+                      result=subprocess.run([sys.executable,"-I","-B",str(program)],
+                           env=env,cwd=kit,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL,timeout=75,check=False)
+                  except subprocess.TimeoutExpired:
+                      stage_receipt("PILOT_DEADLINE",cleanup_of_trace="UNVERIFIED")
+                      return 7
+                  lines=result.stdout.splitlines()
+                  if len(lines)!=1 or len(lines[0])>32768 or not lines[0].startswith(b"PORTABLE_ETW_CAL="):
+                      stage_receipt("PILOT_RECEIPT_UNAVAILABLE",exit_code=result.returncode)
+                      return 7
+                  parsed=json.loads(lines[0].split(b"=",1)[1])
+                  if not isinstance(parsed,dict) or parsed.get("product_release")!="NOT_TESTED":
+                      raise ValueError("unexpected_scope")
+                  if (result.returncode==0)!=(parsed.get("stage")=="FIXTURE_CALIBRATED_ONLY"):
+                      raise ValueError("unexpected_scope")
+                  print(lines[0].decode("ascii"),flush=True)
+                  return result.returncode
+              finally:
+                  cleanup(kit)
+                  stage_receipt("PINNED_SOURCE_SCRATCH_REMOVED")
+
+          if __name__=="__main__":
+              try:raise SystemExit(main())
+              except (OSError,ValueError,KeyError,subprocess.SubprocessError) as exc:
+                  safe={"unexpected_redirect","unreviewed_input","unverified_origin","manifest_digest","duplicate_pin",
+                            "manifest_scope","wrong_marker","fixture_digest","incorrect_scratch_identity","incorrect_runner_event",
+                            "unexpected_source_evidence","fixture_staging","unexpected_entry","unexpected_scope"}
+                  code=str(exc) if type(exc) is ValueError and str(exc) in safe else None
+                  stage_receipt("FIXTURE_BOOTSTRAP_REFUSED",exception_type=type(exc).__name__,code=code)
+                  raise SystemExit(7) from None
+          '@ | & $resolved -I -B -
+          exit $LASTEXITCODE
