@@ -2,7 +2,7 @@ name: Portable 0.175 exact candidate validation only (draft)
 on:
   push:
     branches: [main]
-    paths: ['ci/portable-175-qa/ready-f18f95f6-retry1']
+    paths: ['ci/portable-175-qa/ready-f18f95f6-direct-native1']
 permissions:
   contents: read
 # Preserve the exact controller blobs when Windows checkout runs.
@@ -30,7 +30,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $stage = Join-Path $env:RUNNER_TEMP ('portable-175-qa-'+$env:GITHUB_RUN_ID)
           $kit = Join-Path $PWD 'ci/portable-175-qa'
-          if ((Get-Content -LiteralPath (Join-Path $kit 'ready-f18f95f6-retry1') -Raw).Trim() -cne 'f18f95f6c73110017309a72d65a5fa7cf2fbffe1') { throw 'Candidate marker differs.' }
+          if ((Get-Content -LiteralPath (Join-Path $kit 'ready-f18f95f6-direct-native1') -Raw).Trim() -cne 'f18f95f6c73110017309a72d65a5fa7cf2fbffe1') { throw 'Candidate marker differs.' }
           python -B (Join-Path $kit 'prepare-candidate.py') --kit $kit --stage $stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Observe owned Windows process tree and exercise the unpacked package

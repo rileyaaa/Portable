@@ -88,6 +88,12 @@ try {
         $safe[$item.Name] = $item.Value
     }
     Write-Output ('WINDOWS_SCOPED_PROBES='+($safe | ConvertTo-Json -Compress))
+    # Existing controlled native output never goes to the Actions log. These
+    # extra lines are exact pass markers or narrowly allowed failure classes.
+    $optionalPattern = '(?m)^(WINDOWS_PYINSTALLER_PACKAGED_MODULE_ONEDIR_RELOCATED_EXECUTION=PASS|WINDOWS_PACKAGED_CHROMIUM_CONVERTER_FILE_ENTRY_AND_DOWNLOAD=PASS|PYINSTALLER_PROBE_FAILED=(job_scope|exact_package|not_bundled_python|unexpected_path|linked_path|not_windows_x64_executable|bundled_module_build_failed|frozen_execution_failed|frozen_owned_write_failed|TimeoutExpired|FileNotFoundError|PermissionError|OSError|invalid_input)|CONVERTER_PROBE_FAILED=(job_scope|exact_package|not_bundled_node|path_boundary|path_type|path_reparse|masked_preview|download_name|download_size|download_contents|page_network_or_script_failure|native_invocation))\r?$'
+    foreach ($item in @([regex]::Matches($rawOut,$optionalPattern))) {
+        Write-Output $item.Groups[1].Value
+    }
     $seed = $qa.Id
 } finally {
     $stop = Start-Process $pm -PassThru -ArgumentList @('/Terminate')

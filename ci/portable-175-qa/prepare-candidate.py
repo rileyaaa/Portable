@@ -45,42 +45,6 @@ def sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def materialize_git_lfs(repo, git, env, generated):
-    # Cache the locally reconstructed official bytes through LFS and prove
-    # they produce the exact committed pointer, not a different object.
-    for rel, data in generated.items():
-        expected = run([*git, "show", "HEAD:" + rel], capture=True, env=env)
-        stored = subprocess.run([*map(str, git), "lfs", "clean", "--", rel],
-                                input=data, check=True, stdout=subprocess.PIPE, env=env).stdout
-        if stored != expected:
-            raise ValueError("Reconstructed Git LFS pointer differs")
-    inventory = json.loads(run([*git,"lfs","ls-files","--json"],capture=True,env=env))["files"]
-    if len(inventory) != 312 or len({i["name"] for i in inventory}) != len(inventory):
-        raise ValueError("Unexpected pinned Git LFS inventory")
-    for i in inventory:
-        rel, h, n = i["name"], i["oid"], i["size"]
-        if not (rel.startswith("b01/") or rel in generated or rel in {"tool/bin/rg.exe","tool/node/node.exe"}):
-            raise ValueError("Unplanned Git LFS object")
-        if i["oid_type"] != "sha256" or len(h) != 64 or not all(c in "0123456789abcdef" for c in h):
-            raise ValueError("Invalid Git LFS object identifier")
-        cached = repo/".git/lfs/objects"/h[:2]/h[2:4]/h
-        if cached.stat().st_size != n or sha(cached) != h:
-            raise ValueError("Locally cached Git LFS bytes differ")
-    # All pinned data is already local; no hydration network fallback is needed.
-    # Git (not a file copy or git lfs checkout) refreshes worktree/index stats.
-    checkout_env = dict(env)
-    checkout_env.pop("GIT_LFS_SKIP_SMUDGE", None)
-    run([*git, "-c", "lfs.url=file:///__portable_qa_lfs_cache_only__/", "checkout-index",
-         "--force", "--index", "--all"], env=checkout_env)
-    for i in inventory:
-        path=repo/i["name"]
-        if path.stat().st_size != i["size"] or sha(path) != i["oid"]:
-            raise ValueError("Replayed materialized Git LFS data differs")
-    if run([*git,"status","--porcelain","--untracked-files=no"],capture=True,env=checkout_env):
-        raise ValueError("Exact replay left a dirty checkout")
-    return len(inventory)
-
-
 def download(url, dst, n, digest):
     host = urlsplit(url)
     if host.scheme != "https" or host.netloc not in {"github.com", "files.pythonhosted.org"}:
@@ -111,6 +75,30 @@ def strict_extract(zipname, expected, stage):
                 raise ValueError("Fresh extraction differs")
 
 
+OPTIONAL_NATIVE_TEST_PINS = {
+    "freeze_smoke.py": "e704cd54623b81c1aff00c44f9bb6c51e3fa1fe4c07b1f52db8acec1a3281d51",
+    "offline_converter_smoke.cjs": "73d8183f67e1341a5c3a71eefe2bd2adf8c93f4203a382d099417232beb593dc"
+}
+
+def verify_optional_test_inputs(kit):
+    for filename, digest in OPTIONAL_NATIVE_TEST_PINS.items():
+        path=kit/filename
+        if not path.is_file() or path.is_symlink() or path.stat().st_size > 16000 or sha(path) != digest:
+            raise ValueError("Optional native test input pin differs: "+filename)
+
+
+def install_test_fixtures(repo, kit, package):
+    verify_optional_test_inputs(kit)
+    tests = package/"tests"
+    tests.mkdir(exist_ok=False)
+    for name in TEST_FILES:
+        shutil.copyfile(repo/"tests"/name,tests/name)
+    for name in ("resume-probe.py","tool-surface.py",*OPTIONAL_NATIVE_TEST_PINS):
+        shutil.copyfile(kit/name,tests/name)
+    verify_optional_test_inputs(tests)
+    return len(TEST_FILES) + 2 + len(OPTIONAL_NATIVE_TEST_PINS)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--kit", type=Path, required=True)
@@ -129,13 +117,20 @@ def main():
     if plan.get("version") != "0.175.0" or plan["archive"]["url"] != RUNTIME_URL \
             or plan["archive"]["sha256"] != RUNTIME_SHA or plan["archive"]["size"] != 198048919:
         raise ValueError("Official runtime plan differs")
+    verify_optional_test_inputs(kit)
     if a.check_controller:
         print("CONTROLLER_BUNDLE_AND_OFFICIAL_RUNTIME_PLAN=PASS")
         return
+    if os.name != "nt" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("GITHUB_ACTIONS") != "true":
+        raise SystemExit("Requires an authorized disposable Windows runner")
+    own_temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    run_id = os.environ["GITHUB_RUN_ID"]
     stage = a.stage.absolute()
-    stage.mkdir()
-    if stage.resolve(strict=True) != stage or os.name != "nt" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
-        raise SystemExit("Requires a fresh ordinary directory on an authorized hosted Windows runner")
+    if not run_id.isdecimal() or stage != own_temp/("portable-175-qa-"+run_id):
+        raise SystemExit("Requires this job's exact fresh runner stage")
+    direct = runpy.run_path(str(Path(__file__).resolve(strict=True).with_name("direct_materialize.py")))
+    direct["check_root"](own_temp)
+    stage.mkdir(exist_ok=False)
     repo = stage / "source"
     repo.mkdir()
     bundle_file = stage / "inputs.bundle"
@@ -152,6 +147,7 @@ def main():
     if got.decode("ascii").splitlines() != [SOURCE,TREE]:
         raise ValueError("Exact candidate Git identity differs")
     run([*git, "lfs", "install", "--local", "--force", "--skip-repo"],env=environ)
+    direct["configure_pinned_local_cache"](repo,git,environ)
     run([*git, "checkout", "--detach", SOURCE],env=environ)
     run([*git, "lfs", "fetch", "origin", BASE, "--include=b01/**,tool/bin/rg.exe,tool/node/node.exe", "--exclude="],env=environ)
     archive = stage / "official-windows.tar.gz"
@@ -171,8 +167,8 @@ def main():
                 raise ValueError("Package metadata differs")
         else:
             rebuilt[rel]=b
-    count=materialize_git_lfs(repo,git,environ,rebuilt)
-    print("EXACT_LOCAL_GIT_LFS_MATERIALIZATION="+str(count))
+    source_inventory, lfs_inventory = direct["stage_exact_tree"](repo,git,environ,rebuilt,TREE)
+    print("EXACT_LOCAL_GIT_LFS_MATERIALIZATION="+str(len(lfs_inventory)))
     build_inputs=json.loads((repo/"tool/httpx-build-inputs.json").read_text(encoding="utf-8"))
     wheels=repo/"tmp/official-wheels-175"
     wheels.mkdir(parents=True,exist_ok=False)
@@ -184,18 +180,15 @@ def main():
     definitions=json.loads(run(args,cwd=repo,capture=True).decode("utf-8"))
     manifest=json.loads(Path(definitions["manifest"]).read_text(encoding="utf-8"))
     mapping=json.dumps(manifest["files"],sort_keys=True,separators=(",",":"),ensure_ascii=True).encode("ascii")
-    if hashlib.sha256(mapping).hexdigest()!=WANTED_MEMBERS:
+    if (manifest["source_commit"]!=SOURCE or manifest["file_count"]!=9138
+            or len(manifest["files"])!=9138 or hashlib.sha256(mapping).hexdigest()!=WANTED_MEMBERS):
         raise ValueError("The candidate logical ZIP payload did not reproduce")
     target=stage/"Fresh \u4fbf\u643a Portable"
     target.mkdir()
     strict_extract(definitions["archive"],manifest["files"],target)
     package=target/"Codex"
-    tests=package/"tests"
-    tests.mkdir()
-    for name in TEST_FILES:
-        shutil.copyfile(repo/"tests"/name,tests/name)
-    for name in ("resume-probe.py","tool-surface.py"):
-        shutil.copyfile(kit/name,tests/name)
+    count=install_test_fixtures(repo,kit,package)
+    print("PINNED_TEST_FIXTURES_ATTACHED="+str(count))
     receipt={"package":str(package),"exact_source":SOURCE,"exact_members":len(manifest["files"]),
              "members_sha256":WANTED_MEMBERS,"windows_checks":"NOT_RUN"}
     (stage/"prepared.json").write_text(json.dumps(receipt,ensure_ascii=True),encoding="utf-8")
@@ -203,5 +196,14 @@ def main():
 
 
 if __name__=="__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        if hasattr(e,"detail") and isinstance(e.detail,dict):
+            raise SystemExit(str(e)) from None
+        # Known preparation gate errors are safe; avoid raw Windows runner paths
+        # from unexpected filesystem/runner failures.
+        if type(e) is ValueError:
+            raise SystemExit(str(e)) from None
+        raise SystemExit("DIRECT_PREPARE_ABORT="+type(e).__name__) from None
 

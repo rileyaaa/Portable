@@ -41,6 +41,9 @@ $results['normal-bat-with-native-cli'] = if ($batProcess.ExitCode -eq 0 -and
     $batLine -match '(?m)^codex-cli 0\.175\.0\s*$') { 0 } else { 1 }
 Invoke-QA 'actual-packaged-cli-surface' $py @('-I','-B','tests/tool-surface.py')
 Invoke-QA 'real-local-native-resume' $py @('-I','-B','tests/resume-probe.py')
+Invoke-QA 'portable-pyinstaller-onedir-runtime' $py @('-I','-B','tests/freeze_smoke.py',$Package)
+$node = Join-Path $Package 'tool\node\node.exe'
+Invoke-QA 'portable-offline-converter-native' $node @('tests/offline_converter_smoke.cjs',$Package)
 Invoke-QA 'real-packaged-httpx-loopback' $py @('-I','-B','tests/check_release_httpx_cli.py')
 Invoke-QA 'portable-native-core-and-host' $py @('-I','-B','tests/check_codex_tool_discovery.py','normal')
 Invoke-QA 'portable-native-relocated-provider' $py @('-I','-B','tests/check_codex_tool_discovery.py','unknown')
