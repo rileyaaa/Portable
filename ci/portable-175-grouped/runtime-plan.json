@@ -1,0 +1,34 @@
+{
+  "version": "0.175.0",
+  "old_version": "0.172.0",
+  "tag": "rust-v0.175.0",
+  "release_url": "https://github.com/openai/codex/releases/tag/rust-v0.175.0",
+  "prerelease": false,
+  "archive": {
+    "url": "https://github.com/openai/codex/releases/download/rust-v0.175.0/codex-package-x86_64-pc-windows-msvc.tar.gz",
+    "sha256": "d573b2f9ccf380d05a1628b2e17c991230e7efa7064c6899c98653c019a51886",
+    "size": 198048919
+  },
+  "raw": {
+    "codex.exe": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.175.0/codex-x86_64-pc-windows-msvc.exe",
+      "sha256": "69d0b85808aac67e80670ac1ef90f608957f8fb0460ecbb3c88c16d100c39403",
+      "size": 378520880
+    },
+    "codex-code-mode-host.exe": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.175.0/codex-code-mode-host-x86_64-pc-windows-msvc.exe",
+      "sha256": "ce5210d322b749d8482311851d54a89972332b2635126f1e54ec88fb905f60aa",
+      "size": 67964720
+    },
+    "codex-command-runner.exe": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.175.0/codex-command-runner-x86_64-pc-windows-msvc.exe",
+      "sha256": "91124616ff59639ab942db6b64e5f82ba3bd78fa78687161e981ed2efd669bc0",
+      "size": 2265904
+    },
+    "codex-windows-sandbox-setup.exe": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.175.0/codex-windows-sandbox-setup-x86_64-pc-windows-msvc.exe",
+      "sha256": "442b653dce5f74b769480089db5c28e3c40ab4f3a76d3ec696bd136e7dcb150f",
+      "size": 8744240
+    }
+  }
+}

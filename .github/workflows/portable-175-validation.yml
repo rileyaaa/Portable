@@ -1,44 +1,74 @@
-name: Portable 0.175 exact candidate validation only (draft)
+name: Portable 0.175 grouped Windows validation only
 on:
   push:
     branches: [main]
-    paths: ['ci/portable-175-qa/ready-f18f95f6-direct-native1']
+    paths: ['ci/portable-175-grouped/ready-fd88d36f-native1']
 permissions:
   contents: read
-# Preserve the exact controller blobs when Windows checkout runs.
-env:
-  GIT_CONFIG_COUNT: "1"
-  GIT_CONFIG_KEY_0: core.autocrlf
-  GIT_CONFIG_VALUE_0: "false"
 concurrency:
-  group: portable-175-f18f95f6-one-shot
+  group: portable-175-fd88d36f-one-shot
   cancel-in-progress: false
 jobs:
   native:
-    if: github.repository == 'rileyaaa/Portable' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.repository == 'rileyaaa/Portable' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.forced == false
     runs-on: windows-2022
-    timeout-minutes: 80
+    timeout-minutes: 110
     steps:
-      - name: Read only exact controller and checked marker
+      - name: Checkout the exact controller commit (no credentials retained)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
           lfs: false
-      - name: Recreate exact pinned ZIP from Git bundle and official inputs
+          sparse-checkout: ci/portable-175-grouped
+      - name: Stage raw controller Git blobs, independently verify all pins
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $stage = Join-Path $env:RUNNER_TEMP ('portable-175-qa-'+$env:GITHUB_RUN_ID)
-          $kit = Join-Path $PWD 'ci/portable-175-qa'
-          if ((Get-Content -LiteralPath (Join-Path $kit 'ready-f18f95f6-direct-native1') -Raw).Trim() -cne 'f18f95f6c73110017309a72d65a5fa7cf2fbffe1') { throw 'Candidate marker differs.' }
-          python -B (Join-Path $kit 'prepare-candidate.py') --kit $kit --stage $stage
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Observe owned Windows process tree and exercise the unpacked package
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $stage = Join-Path $env:RUNNER_TEMP ('portable-175-qa-'+$env:GITHUB_RUN_ID)
-          $kit = Join-Path $PWD 'ci/portable-175-qa'
-          & (Join-Path $kit 'trace-and-test.ps1') -Kit $kit -Stage $stage
+          @'
+          import hashlib, json, os, re, subprocess
+          from pathlib import Path
+          sha=os.environ["GITHUB_SHA"]
+          run=os.environ["GITHUB_RUN_ID"]
+          if not re.fullmatch(r"[0-9a-f]{40}",sha) or not re.fullmatch(r"[0-9]{1,20}",run):
+              raise SystemExit("Wrong controller run identity")
+          def git(*args):
+              return subprocess.check_output(["git",*args],stderr=subprocess.DEVNULL)
+          if git("rev-parse","HEAD").strip().decode("ascii")!=sha:
+              raise SystemExit("Wrong checked out revision")
+          pre="ci/portable-175-grouped/"
+          sha256=lambda data:hashlib.sha256(data).hexdigest()
+          m=git("show",sha+":"+pre+"controller-sha256.json")
+          if sha256(m)!="32952210f901db4776e3a0b02ed1cbe07012e89e2845806ea7cb806b066eed91":
+              raise SystemExit("Exact controller manifest pin mismatch")
+          pins=json.loads(m)
+          if set(pins)!=set("candidate.bundle.b64 capture-runner.py collector-and-run.ps1 direct_materialize.py fixture-pins.json fixture_install.py freeze_smoke.py harness_protocol.py normal-version-probe.py offline_converter_smoke.cjs prepare-grouped-candidate.py qa-write-witness.py ready-fd88d36f-native1 resume-probe.py run-native-group.ps1 runtime-plan.json sanitize-receipts.py tool-surface-diagnostics.py trace-scope.py".split()) or len(pins)!=19:
+              raise SystemExit("Wrong controller inventory")
+          data={rel:git("show",sha+":"+pre+rel) for rel in sorted(pins)}
+          if any(len(body)>196608 or sha256(body)!=pins[k] for k,body in data.items()):
+              raise SystemExit("Wrong controller blob pin")
+          if data["ready-fd88d36f-native1"]!=b"fd88d36fa57496f8e53b509f11051bd3bb186507\n":
+              raise SystemExit("Wrong dedicated marker")
+          kit=Path(os.environ["RUNNER_TEMP"])/("portable-175-kit-"+run)
+          kit.mkdir(exist_ok=False)
+          for rel,blob in sorted(data.items()):
+              with (kit/rel).open("xb") as o: o.write(blob)
+          print("EXACT_READONLY_CONTROLLER_BLOBS=PASS count=19")
+          '@ | python -I -B -
           exit $LASTEXITCODE
-
+      - name: Build and independently verify exact 9138 candidate member digests
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kit = Join-Path $env:RUNNER_TEMP ('portable-175-kit-'+$env:GITHUB_RUN_ID)
+          $stage = Join-Path $env:RUNNER_TEMP ('portable-175-qa-'+$env:GITHUB_RUN_ID)
+          python -I -B (Join-Path $kit 'prepare-grouped-candidate.py') --kit $kit --stage $stage
+          exit $LASTEXITCODE
+      - name: Run bounded process-attributed Windows probes (never publish)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kit = Join-Path $env:RUNNER_TEMP ('portable-175-kit-'+$env:GITHUB_RUN_ID)
+          $stage = Join-Path $env:RUNNER_TEMP ('portable-175-qa-'+$env:GITHUB_RUN_ID)
+          & (Join-Path $kit 'collector-and-run.ps1') -Kit $kit -Stage $stage
+          exit $LASTEXITCODE
