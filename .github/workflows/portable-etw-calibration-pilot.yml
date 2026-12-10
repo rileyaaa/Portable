@@ -1,11 +1,11 @@
-name: Portable Windows inbox tracerpt fixture-only (one run)
+name: Portable Windows inbox tracerpt fixture-only v2 (one run)
 on:
   push:
     branches: [main]
-    paths: ['ci/portable-inbox-tracerpt-fixture-v1/ready-inbox-tracerpt-fixture-v1']
+    paths: ['ci/portable-inbox-tracerpt-fixture-v2-owned/ready-inbox-tracerpt-fixture-v2-owned']
 permissions: {}
 concurrency:
-  group: portable-inbox-tracerpt-fixture-once-v1
+  group: portable-inbox-tracerpt-fixture-once-v2
   cancel-in-progress: false
 jobs:
   fixture:
@@ -13,7 +13,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 5
     steps:
-      - name: Verify stock tracerpt and run only the isolated synthetic fixture
+      - name: Verify stock tracerpt, independent fixture identity and cleanup
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -35,173 +35,211 @@ jobs:
             $check = [IO.Path]::GetDirectoryName($check)
           }
           @'
-          """Embedded before the fixture imports; exact raw bytes only, no checkout."""
-          import hashlib,json,os,re,ssl,stat,struct,subprocess,sys
+          """Unarmed Windows-only transport plan; not wired to a GitHub workflow."""
+          from __future__ import annotations
+          import hashlib
+          import json
+          import os
           from pathlib import Path
-          from urllib.request import Request,HTTPRedirectHandler,HTTPSHandler,ProxyHandler,build_opener
-
-          REPO="rileyaaa/Portable"
-          RID="1426337408"
-          PREFIX="ci/portable-inbox-tracerpt-fixture-v1/"
-          MARKER="ready-inbox-tracerpt-fixture-v1"
-          MANIFEST="SOURCE-SHA256.json"
-          PIN="8bc57ec0a45614e6ce32e7c0ac3f0a077a2f4b45dfeeab765778eeb13c572c74"
-          FILES={"tracerpt_pilot.py","fixture_scope.py","tracerpt_xml.py","etw_native.py","scope_readback.py",
-                 "pinned_job.py","registry_witness.py","held-fixture-rename.py","verify_tracerpt.ps1",
-                 "test_tracerpt_xml.py","DECISION.md"}
-          SHA=re.compile(r"[a-f0-9]{64}")
-          SIG=b"PORTABLE_INBOX_TRACE="
-          PHASES=("source","system_tool","producer","fixture","native_header","tracerpt_export","xml_witness","scratch_cleanup","complete")
-          BOOL_KEYS={"accepted","zero_loss","job_drained","independent_file_id_128","synthetic_only"}
-          INT_KEYS={"buffers_written","records","buffers","rows","exact_witnesses"}
-          REFUSALS={"AUTHENTICODE_OR_OS_TOOL_UNPROVED","NATIVE_OS_BINARY_AMD64_REQUIRED","NATIVE_EXPORT_SIZE_CAP_EXCEEDED",
-              "EFFECTIVE_SCOPE_UNPROVED","QUERY_IDENTITY","OWNED_STOP_UNPROVED","SESSION_ABSENCE_UNPROVED","CALIBRATION_JOB_DRAIN_UNPROVED",
-              "JOB_DRAIN_UNPROVED","OWNED_CHILD_DEADLINE","OWNED_CHILD_FAILED","NATIVE_SUMMARY_MISSING","UNCLASSIFIED_REFUSAL",
-              "producer_loss","closed_trace_loss","closed_trace_buffer_counts_mismatch","consumer_drain_unproved",
-              "xml_closed_record_count_mismatch","xml_trace_header_counters_inconsistent","missing_or_duplicate_xml_trace_header",
-              "xml_truncated_or_invalid","unproved_named_native_fields","xml_wrapper_unrecognized",
-              "missing_classic_event_identity","unproved_exact_process_tree","unproved_exact_native_open","unproved_exact_native_file_operation",
-              "missing_or_ambiguous_io_completion","native_io_completed_with_error","ambiguous_writer_of_known_fixture_object",
-              "unresolved_or_unexpected_fixture_actor_write","unproved_exact_registry_set","registry_key_handle_unproved",
-              "unproved_registry_value_path","unproved_exact_image_load"}
-
-          def reject():raise ValueError("PREFLIGHT_REFUSED")
-
+          import re
+          import ssl
+          import stat
+          import sys
+          from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
+          
+          REPOSITORY="rileyaaa/Portable"
+          REV_REF="refs/heads/main"
+          WORKFLOW=REPOSITORY+"/.github/workflows/portable-etw-calibration-pilot.yml@"+REV_REF
+          CLOUD_ROOT="https://raw.githubusercontent.com/"
+          PREFIX="ci/portable-inbox-tracerpt-fixture-v2-owned/"
+          MARKER_NAME="ready-inbox-tracerpt-fixture-v2-owned"
+          MARKER_BYTES=b"portable-inbox-tracerpt-synthetic-v2-owned\n"
+          PIN="a7f1a124f9a31b55cc0563e542963325948add1be70c2992324aa280c8ebc56b"
+          SEAL="SOURCE-SHA256.json"
+          NAMES={"run_owner.py","tracerpt_pilot.py","fixture_scope.py","tracerpt_xml.py","etw_native.py",
+                 "scope_readback.py","pinned_job.py","registry_witness.py","held-fixture-rename.py","verify_inbox.ps1",
+                 "native_boundary.py","bounded_receipts.py","test_tracerpt_xml.py","test_run_owner.py",
+                 "DIAGNOSTIC-MAP.json"}
+          SHA=re.compile(r"[a-f0-9]{64}\Z")
+          FAILURES={"HOSTED_ONLY","EVENT_CONTEXT","SOURCE_PATH","SOURCE_PAYLOAD","SOURCE_CLEANUP","OWNED_RUN_REFUSED"}
+          
+          
+          class NoGo(ValueError):
+              def __init__(self,reason):
+                  if reason not in FAILURES:
+                      reason="OWNED_RUN_REFUSED"
+                  super().__init__(reason)
+          
+          
+          def check(ok,reason):
+              if not ok:raise NoGo(reason)
+          
+          
+          def message(obj):
+              line=json.dumps(obj,sort_keys=True,separators=(",",":"),ensure_ascii=True)
+              check(len(line)<=12000,"OWNED_RUN_REFUSED")
+              print("PORTABLE_INBOX_OWNED_V2="+line,flush=True)
+          
+          
+          def unique(items):
+              out={}
+              for k,v in items:
+                  check(k not in out,"SOURCE_PAYLOAD")
+                  out[k]=v
+              return out
+          
+          
+          def blueprint(commit, fetch):
+              check(isinstance(commit,str) and re.fullmatch(r"[a-f0-9]{40}",commit) is not None,"EVENT_CONTEXT")
+              base=CLOUD_ROOT+REPOSITORY+"/"+commit+"/"+PREFIX
+              def download(name):
+                  check(name in NAMES|{SEAL,MARKER_NAME},"SOURCE_PATH")
+                  b=fetch(base+name)
+                  check(type(b) is bytes and 0<len(b)<=65536,"SOURCE_PAYLOAD")
+                  return b
+              m=download(MARKER_NAME)
+              check(m==MARKER_BYTES,"EVENT_CONTEXT")
+              raw=download(SEAL)
+              check(hashlib.sha256(raw).hexdigest()==PIN,"SOURCE_PAYLOAD")
+              index=json.loads(raw,object_pairs_hook=unique)
+              check(type(index) is dict and set(index)==NAMES and
+                    all(isinstance(v,str) and SHA.fullmatch(v) for v in index.values()),"SOURCE_PAYLOAD")
+              files={SEAL:raw}
+              for name,pin in sorted(index.items()):
+                  blob=download(name)
+                  check(hashlib.sha256(blob).hexdigest()==pin,"SOURCE_PAYLOAD")
+                  files[name]=blob
+              return m, files, dict(index,**{SEAL:PIN})
+          
+          
+          def plain(path, regular=False, allow_links=False):
+              m=path.lstat()
+              check(not stat.S_ISLNK(m.st_mode) and not getattr(m,"st_file_attributes",0)&0x400 and
+                    ((stat.S_ISREG(m.st_mode) and (allow_links or m.st_nlink==1)) if regular else stat.S_ISDIR(m.st_mode)),"SOURCE_PATH")
+          
+          
+          def host(e):
+              check(os.name=="nt" and sys.implementation.name=="cpython" and
+                    sys.version_info>=(3,11) and sys.maxsize>2**32 and
+                    sys.flags.isolated and sys.dont_write_bytecode,"HOSTED_ONLY")
+              scope=dict(GITHUB_EVENT_NAME="push",GITHUB_REPOSITORY=REPOSITORY,GITHUB_REPOSITORY_ID="1426337408",
+                         GITHUB_REF=REV_REF,GITHUB_RUN_ATTEMPT="1",GITHUB_ACTIONS="true",RUNNER_ENVIRONMENT="github-hosted",
+                         GITHUB_WORKFLOW_REF=WORKFLOW,GITHUB_JOB="fixture",RUNNER_OS="Windows",RUNNER_ARCH="X64")
+              check(all(e.get(k)==v for k,v in scope.items()),"EVENT_CONTEXT")
+              run,rev=e.get("GITHUB_RUN_ID",""),e.get("GITHUB_SHA","")
+              check(re.fullmatch(r"[1-9][0-9]{0,19}",run) and re.fullmatch(r"[a-f0-9]{40}",rev)
+                    and e.get("GITHUB_WORKFLOW_SHA")==rev,"EVENT_CONTEXT")
+              tmp=Path(e["RUNNER_TEMP"])
+              exe=Path(sys.executable)
+              cache=Path(e["RUNNER_TOOL_CACHE"])/"Python"
+              check(tmp.is_absolute() and exe.is_absolute() and cache.is_absolute(),"SOURCE_PATH")
+              try:parts=exe.relative_to(cache).parts
+              except ValueError:raise NoGo("SOURCE_PATH") from None
+              check(len(parts)==3 and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",parts[0]) is not None
+                    and parts[1].lower()=="x64" and parts[2].lower()=="python.exe","SOURCE_PATH")
+              for p in (*reversed(exe.parents),*reversed(tmp.parents),tmp):plain(p)
+              # Stock cache program may be hardlinked; private sources may not.
+              plain(exe,True,allow_links=True)
+              return tmp/("portable-tracerpt-source-"+run),rev
+          
+          
           class NoRedirect(HTTPRedirectHandler):
-              def redirect_request(self,*a,**k):reject()
-
-          def emit(stage,**kwargs):
-              print("PORTABLE_TRACERPT_PILOT="+json.dumps(dict(stage=stage,product="NOT_RUN",**kwargs),
-                                                  sort_keys=True,separators=(",",":")),flush=True)
-
-          def obj(pairs):
-              d={}
-              for k,v in pairs:
-                  if k in d:reject()
-                  d[k]=v
-              return d
-
-          def sha(blob):return hashlib.sha256(blob).hexdigest()
-
-          def get(op,base,name):
-              if name not in FILES|{MANIFEST,MARKER}:reject()
-              url=base+name
-              req=Request(url,headers={"User-Agent":"Portable-fixture-calibration","Accept-Encoding":"identity"})
-              with op.open(req,timeout=8) as r:
-                  if r.status!=200 or r.geturl()!=url or r.headers.get("Content-Encoding","identity").lower()!="identity":reject()
-                  b=r.read(65537)
-              if not 0<len(b)<=65536:reject()
-              return b
-
-          def acquire(op,commit):
-              if re.fullmatch(r"[a-f0-9]{40}",commit) is None:reject()
-              base="https://raw.githubusercontent.com/"+REPO+"/"+commit+"/"+PREFIX
-              raw=get(op,base,MANIFEST)
-              if sha(raw)!=PIN:reject()
-              m=json.loads(raw,object_pairs_hook=obj)
-              if type(m) is not dict or set(m)!=FILES or any(SHA.fullmatch(x) is None for x in m.values()):reject()
-              if get(op,base,MARKER)!=b"portable-inbox-tracerpt-synthetic-v1\n":reject()
-              v={MANIFEST:raw}
-              for name,a in sorted(m.items()):
-                  b=get(op,base,name)
-                  if sha(b)!=a:reject()
-                  v[name]=b
-              return v
-
-          def plain(p,dir_only=False):
-              i=p.lstat()
-              if (getattr(i,"st_file_attributes",0)&0x400 or stat.S_ISLNK(i.st_mode) or
-                  (not stat.S_ISDIR(i.st_mode) if dir_only else not(stat.S_ISREG(i.st_mode) and i.st_nlink==1))):reject()
-
-          def env():
-              base=os.environ
-              run=base.get("GITHUB_RUN_ID","");commit=base.get("GITHUB_SHA","")
-              need={"GITHUB_EVENT_NAME":"push","GITHUB_REPOSITORY":REPO,"GITHUB_REPOSITORY_ID":RID,
-                    "GITHUB_REF":"refs/heads/main","GITHUB_RUN_ATTEMPT":"1","GITHUB_ACTIONS":"true",
-                    "RUNNER_ENVIRONMENT":"github-hosted"}
-              if (os.name!="nt" or struct.calcsize("P")!=8 or sys.implementation.name!="cpython" or
-                  sys.version_info<(3,11) or any(base.get(k)!=val for k,val in need.items()) or
-                  re.fullmatch(r"[1-9][0-9]{0,19}",run) is None or re.fullmatch(r"[a-f0-9]{40}",commit) is None):reject()
-              tmp=Path(base["RUNNER_TEMP"])
-              if not tmp.is_absolute() or re.fullmatch(r"[A-Za-z]:",tmp.drive) is None:reject()
-              for q in (*reversed(tmp.parents),tmp):plain(q,True)
-              e={k:base[k] for k in ("SystemRoot","RUNNER_TEMP","GITHUB_REPOSITORY_ID","GITHUB_RUN_ID","GITHUB_ACTIONS","RUNNER_ENVIRONMENT")}
-              e["TP_OWNER_SOURCE_SHA256"]=PIN
-              e["PATH"]=str(Path(e["SystemRoot"])/"System32")
-              return tmp,commit,run,e
-
-          def validate_receipts(raw,code):
-              if len(raw)>12*1024 or type(code) is not int or not 0<=code<=255:reject()
-              rows=[]
-              seen=set()
-              for line in raw.splitlines():
-                  if not line.startswith(SIG) or len(line)>1300:reject()
-                  v=json.loads(line[len(SIG):],object_pairs_hook=obj)
-                  stage=v.pop("stage",None)
-                  if stage not in PHASES or stage in seen or v.pop("product",None)!="NOT_RUN":reject()
-                  seen.add(stage)
-                  if type(v.get("accepted")) is not bool:reject()
-                  for k,val in v.items():
-                      if k in BOOL_KEYS:
-                          if type(val) is not bool:reject()
-                      elif k in INT_KEYS:
-                          if type(val) is not int or not 1<=val<=180000:reject()
-                      elif k=="reason":
-                          if val not in REFUSALS:reject()
-                      else:reject()
-                  rows.append((stage,v))
-              if code==0:
-                  if [k for k,_ in rows]!=list(PHASES) or any(not v["accepted"] for _,v in rows):reject()
-                  rs=dict(rows)
-                  if (rs["native_header"].get("zero_loss") is not True or rs["xml_witness"].get("zero_loss") is not True
-                      or rs["native_header"].get("records")!=rs["xml_witness"].get("rows") or "records" not in rs["native_header"]
-                      or rs["native_header"].get("buffers")!=rs["producer"].get("buffers_written") or "buffers" not in rs["native_header"]
-                      or rs["fixture"].get("job_drained") is not True or rs["fixture"].get("independent_file_id_128") is not True
-                      or rs["xml_witness"].get("exact_witnesses")!=5 or rs["complete"].get("synthetic_only") is not True):reject()
-              elif "complete" in seen:reject()
-              return rows
-
-          def wipe(scratch):
-              plain(scratch,True)
-              q=list(scratch.iterdir())
-              for f in q:
-                  if f.name not in FILES|{MANIFEST}:reject()
-                  plain(f)
-              for f in q:f.unlink()
-              scratch.rmdir()
-
-          def main():
-              phase="EVENT"
+              def redirect_request(self,*a,**k):raise NoGo("SOURCE_PAYLOAD")
+          
+          
+          def fetcher():
+              o=build_opener(ProxyHandler({}),NoRedirect(),HTTPSHandler(context=ssl.create_default_context()))
+              def get(url):
+                  q=Request(url,headers={"User-Agent":"Portable-calibration-owned","Accept-Encoding":"identity"})
+                  with o.open(q,timeout=8) as r:
+                      check(r.status==200 and r.geturl()==url and
+                            r.headers.get("Content-Encoding","identity").lower()=="identity","SOURCE_PAYLOAD")
+                      return r.read(65537)
+              return get
+          
+          
+          def put_sources(root, files, hashes):
+              check(set(files)==set(hashes)==NAMES|{SEAL},"SOURCE_PAYLOAD")
+              for p in reversed(root.parents):plain(p)
+              root.mkdir(exist_ok=False)
+              made={}
               try:
-                  tmp,commit,run,e=env()
-                  phase="SOURCE"
-                  opener=build_opener(ProxyHandler({}),NoRedirect(),HTTPSHandler(context=ssl.create_default_context()))
-                  sources=acquire(opener,commit)
-                  scratch=tmp/("portable-tracerpt-source-"+run)
-                  scratch.mkdir(exist_ok=False)
+                  for n,blob in sorted(files.items()):
+                      check(n in NAMES|{SEAL} and hashlib.sha256(blob).hexdigest()==hashes[n],"SOURCE_PAYLOAD")
+                      f=root/n
+                      with f.open("xb") as handle:handle.write(blob)
+                      plain(f,True)
+                      made[n]=hashes[n]
+                      check(hashlib.sha256(f.read_bytes()).hexdigest()==made[n],"SOURCE_PAYLOAD")
+              except BaseException:
+                  # Never recursively delete a suspicious/unowned tree. Only clean a
+                  # complete positive inventory of bytes this exact bootstrap wrote.
+                  if {p.name for p in root.iterdir()}==set(made):
+                      for n in made:
+                          f=root/n
+                          plain(f,True)
+                          check(hashlib.sha256(f.read_bytes()).hexdigest()==made[n],"SOURCE_CLEANUP")
+                      for n in made:(root/n).unlink()
+                      root.rmdir()
+                  raise
+          
+          
+          def footprint(root):
+              plain(root)
+              m=root.lstat()
+              return (m.st_dev,m.st_ino) if m.st_ino else None
+          
+          
+          def cleanup_early_sources(root, hashes, stamp):
+              # Only before entering a native controller. Validate the exact original
+              # directory (not a replacement) and no extra/unverified bytes; never
+              # delete a directory belonging to a concurrently running job.
+              check(stamp is not None and footprint(root)==stamp,"SOURCE_CLEANUP")
+              check(set(p.name for p in root.iterdir())==set(hashes),"SOURCE_CLEANUP")
+              for name,pin in hashes.items():
+                  check(name in NAMES|{SEAL},"SOURCE_CLEANUP")
+                  p=root/name
+                  plain(p,True)
+                  check(hashlib.sha256(p.read_bytes()).hexdigest()==pin,"SOURCE_CLEANUP")
+              for n in sorted(hashes):(root/n).unlink()
+              root.rmdir()
+              try:
+                  root.lstat()
+              except FileNotFoundError:
+                  return
+              raise NoGo("SOURCE_CLEANUP")
+          
+          
+          def main():
+              try:
+                  root,rev=host(os.environ)
+                  marker,files,hashes=blueprint(rev,fetcher())
+                  put_sources(root,files,hashes)
+                  stamp=footprint(root)
+                  sys.path.insert(0,str(root))
                   try:
-                      for name,b in sources.items():
-                          q=scratch/name
-                          with q.open("xb") as f:f.write(b)
-                          plain(q)
-                          if sha(q.read_bytes())!=sha(b):reject()
-                      emit("EXACT_FIXTURE_SOURCES",count=len(FILES))
-                      phase="OWNED_WINDOWS_FIXTURE"
-                      r=subprocess.run([sys.executable,"-I","-B",str(scratch/"tracerpt_pilot.py"),"--run"],
-                          cwd=scratch,env=e,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                          timeout=100,check=False)
-                      for state,v in validate_receipts(r.stdout,r.returncode):emit("CONTROLLER",controller_stage=state,**v)
-                      return r.returncode
-                  finally:
-                      old=phase
-                      phase="SOURCE_CLEANUP"
-                      wipe(scratch)
-                      emit("OWNED_SOURCE_SCRATCH_REMOVED")
-                      phase=old
-              except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
-                  emit("REFUSED",phase=phase)
+                      import run_owner
+                      verdict=run_owner.run_windows(os.environ,root,marker,hashes,PIN)
+                  except (ImportError, OSError, ValueError, KeyError, TypeError, RuntimeError) as err:
+                      # run_windows returns its own selected, post-verified receipt once
+                      # any native operation can occur. Only initial identity/source
+                      # refusals reach here. The fallback never touches fixture state.
+                      approved=getattr(locals().get("run_owner"),"OWNER_CODES",set())
+                      code=getattr(err,"code",None)
+                      verdict=dict(accepted=False,product="NOT_RUN",
+                                   failures=[code if type(code) is str and code in approved else "OWNED_RUN_REFUSED"])
+                      try:
+                          cleanup_early_sources(root,hashes,stamp)
+                      except (OSError, NoGo):
+                          verdict["failures"]+=["SOURCE_CLEANUP"]
+                  message(verdict)
+                  return 0 if verdict["accepted"] else 7
+              except (OSError,ValueError,KeyError,TypeError) as e:
+                  message(dict(accepted=False,product="NOT_RUN",failures=[str(e) if isinstance(e,NoGo) else "OWNED_RUN_REFUSED"]))
                   return 7
-
-          if __name__=="__main__":raise SystemExit(main())
+          
+          
+          if __name__=="__main__":
+              raise SystemExit(main())
           '@ | & $resolved -I -B -
           exit $LASTEXITCODE
