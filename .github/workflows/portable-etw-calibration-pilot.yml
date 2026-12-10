@@ -1,11 +1,11 @@
-name: Portable Windows inbox tracerpt fixture-only v3 (one run)
+name: Portable Windows native Event API fixture-only v1 (one run)
 on:
   push:
     branches: [main]
-    paths: ['ci/portable-inbox-tracerpt-fixture-v3-e2e/ready-inbox-tracerpt-fixture-v2-owned']
+    paths: ['ci/portable-native-wevtapi-fixture-v1/ready-wevtapi-owned-fixture-v1']
 permissions: {}
 concurrency:
-  group: portable-inbox-tracerpt-fixture-once-v3
+  group: portable-native-wevtapi-fixture-once-v1
   cancel-in-progress: false
 jobs:
   fixture:
@@ -13,7 +13,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 5
     steps:
-      - name: Verify stock tracerpt, independent fixture identity and cleanup
+      - name: Calibrate System32 Event API using the owned synthetic fixture
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -51,15 +51,12 @@ jobs:
           REV_REF="refs/heads/main"
           WORKFLOW=REPOSITORY+"/.github/workflows/portable-etw-calibration-pilot.yml@"+REV_REF
           CLOUD_ROOT="https://raw.githubusercontent.com/"
-          PREFIX="ci/portable-inbox-tracerpt-fixture-v3-e2e/"
-          MARKER_NAME="ready-inbox-tracerpt-fixture-v2-owned"
-          MARKER_BYTES=b"portable-inbox-tracerpt-synthetic-v3-e2e\n"
-          PIN="1f4d7189aaeec4fa34a6adc8771217c7fd2c32090e2fb1498e1180541f7153a4"
+          PREFIX="ci/portable-native-wevtapi-fixture-v1/"
+          MARKER_NAME="ready-wevtapi-owned-fixture-v1"
+          MARKER_BYTES=b"portable-wevtapi-owned-fixture-only-v1\n"
+          PIN="a4de7631cb0c92b7364a001cc6d6bdbcbaf5afb7ecd8d38ce521fc6bb8237336"
           SEAL="SOURCE-SHA256.json"
-          NAMES={"run_owner.py","tracerpt_pilot.py","fixture_scope.py","tracerpt_xml.py","etw_native.py",
-                 "scope_readback.py","pinned_job.py","registry_witness.py","held-fixture-rename.py","verify_inbox.ps1",
-                 "native_boundary.py","bounded_receipts.py","test_tracerpt_xml.py","test_run_owner.py",
-                 "DIAGNOSTIC-MAP.json"}
+          NAMES=set(['DIAGNOSTIC-MAP.json', 'bounded_receipts.py', 'compare_owned_windows_trace.py', 'etw_native.py', 'fixture_scope.py', 'held-fixture-rename.py', 'native_boundary.py', 'pinned_job.py', 'registry_witness.py', 'run_owner.py', 'scope_readback.py', 'tracerpt_pilot.py', 'tracerpt_xml.py', 'wevt_worker.py', 'wevtapi_owned_etl.py'])
           SHA=re.compile(r"[a-f0-9]{64}\Z")
           FAILURES={"HOSTED_ONLY","EVENT_CONTEXT","SOURCE_PATH","SOURCE_PAYLOAD","SOURCE_CLEANUP","OWNED_RUN_REFUSED"}
           
@@ -78,7 +75,7 @@ jobs:
           def message(obj):
               line=json.dumps(obj,sort_keys=True,separators=(",",":"),ensure_ascii=True)
               check(len(line)<=12000,"OWNED_RUN_REFUSED")
-              print("PORTABLE_INBOX_OWNED_V3="+line,flush=True)
+              print("PORTABLE_WEVTAPI_OWNED_V1="+line,flush=True)
           
           
           def unique(items):
