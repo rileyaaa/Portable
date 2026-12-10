@@ -49,26 +49,23 @@ function Get-CodexBrowserLoginFlow {
     param([string]$Value)
     if ([string]::IsNullOrWhiteSpace($Value)) { return 'device_auth' }
     $flow = $Value.Trim().ToLowerInvariant()
-    if ($flow -notin @('device_auth', 'system_browser')) {
-        throw 'CODEX_BROWSER_LOGIN_FLOW 只支持 device_auth / system_browser。'
+    if ($flow -eq 'system_browser') {
+        throw '严格便携模式不允许 system_browser。请移除该配置，改用 device_auth 或账号 JSON；不会打开宿主浏览器。'
     }
-    return $flow
+    if ($flow -ne 'device_auth') {
+        throw '严格便携模式的 CODEX_BROWSER_LOGIN_FLOW 仅支持 device_auth。'
+    }
+    return 'device_auth'
 }
 
 function Invoke-CodexOfficialAccountLogin {
     param([string]$Flow)
-    $flow = Get-CodexBrowserLoginFlow -Value $Flow
-    if ($flow -eq 'system_browser') {
-        Write-Host '已明确启用 system_browser：将打开系统默认浏览器，会读写宿主浏览器用户数据。' -ForegroundColor Yellow
-        $loginArgs = @('login')
-    } else {
-        Write-Host '正在启动 Codex 官方设备码登录，请按终端提示在你选择的设备/浏览器完成授权。' -ForegroundColor Cyan
-        Write-Host '账号须启用设备码登录；本包不会自动打开浏览器，失败也不会回退到系统浏览器。' -ForegroundColor Yellow
-        $loginArgs = @('login', '--device-auth')
-    }
-    # One attempt only: an unavailable device-auth flow must never silently
-    # turn into an OS browser launch outside the portable storage boundary.
-    return (Invoke-CodexChildInteractive -LaunchArgs $loginArgs)
+    # Defense in depth: validate even when called outside launcher setup.
+    [void](Get-CodexBrowserLoginFlow -Value $Flow)
+    Write-Host '正在启动 Codex 官方设备码登录，请按终端提示在你选择的设备/浏览器完成授权。' -ForegroundColor Cyan
+    Write-Host '账号须启用设备码登录；本包不会自动打开浏览器，失败也不会回退到系统浏览器。' -ForegroundColor Yellow
+    # The only interactive official-account child command permitted here.
+    return (Invoke-CodexChildInteractive -LaunchArgs @('login', '--device-auth'))
 }
 
 $Root = Find-CodexPortableRoot $LauncherDir
@@ -2403,8 +2400,7 @@ if ($ShowStartupMenu) {
     Write-Host "登录方式:" -ForegroundColor Cyan
     Write-Host "  1) API 登录(沿用 env.ps1)" -ForegroundColor Cyan
     Write-Host "  2) 账号 JSON 导入登录(login_json)" -ForegroundColor Cyan
-    $OfficialLoginLabel = if ($BrowserLoginFlow -eq 'system_browser') { '系统浏览器，已显式启用' } else { '设备码' }
-    Write-Host "  3) 官方账号登录($OfficialLoginLabel)   [回车=默认: API]" -ForegroundColor Cyan
+    Write-Host "  3) 官方账号登录(设备码)   [回车=默认: API]" -ForegroundColor Cyan
     $LoginChoice = Read-Host "请选择登录方式 (1/2/3, 回车=API)"
     if ($LoginChoice.Trim() -eq "2") {
         $UseAccountJsonLogin = $true
@@ -3763,9 +3759,7 @@ if ($UseBrowserLogin -and $BrowserLoginRequired) {
     $BrowserLoginExitCode = Invoke-CodexOfficialAccountLogin -Flow $BrowserLoginFlow
     if (($BrowserLoginExitCode -ne 0) -or -not (Test-CodexAuthFile $ActiveAuthPath -RequireChatGpt)) {
         Write-Host "官方账号登录未完成，未生成有效凭证：$ActiveAuthPath" -ForegroundColor Red
-        if ($BrowserLoginFlow -eq 'device_auth') {
-            Write-Host '请确认账号已启用设备码登录；也可选择账号 JSON，或在 env.local.ps1 明确设置 CODEX_BROWSER_LOGIN_FLOW="system_browser"（会读写宿主浏览器数据）。' -ForegroundColor Yellow
-        }
+        Write-Host '请确认账号已启用设备码登录，或改用账号 JSON；严格便携模式不会打开宿主浏览器。' -ForegroundColor Yellow
         exit 1
     }
     Copy-CodexAuthAtomic -Source $ActiveAuthPath -Destination $BrowserAuthPath -FreshLogin
