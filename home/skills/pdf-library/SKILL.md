@@ -55,9 +55,9 @@ $libraryTool = Join-Path $root 'home\skills\pdf-library\scripts\pdf_library.py'
 & $python -B $libraryTool build --input (Join-Path $root 'work\manuals') --library (Join-Path $root 'work\manual-library-ocr') --ocr auto --language eng+chi_sim --strict
 ```
 
-使用 `tool/ocr/tesseract/tesseract.exe` 和相邻 `tessdata/<语言>.traineddata`。`auto` 处理有图片或文字稀少的页，`all` 处理每一页；后者可用于检查矢量文字或自动信号漏检。OCR 只追加内容，不覆盖文字层；低置信度词标为 `[疑似：…]`。临时页图仅写入包内 `tmp/pdf-library-ocr/`，完成后清理，不放入交付 ZIP。
+使用 `tool/ocr/tesseract/tesseract.exe` 和相邻的 `tessdata/<语言>.traineddata`、Tesseract 原版 `tessdata/configs/tsv`。不使用课件专用备援或宿主 OCR。`auto` 处理有图片或文字稀少的页，`all` 处理每一页；后者可用于检查矢量文字或自动信号漏检。OCR 只追加内容，不覆盖文字层；低置信度词标为 `[疑似：…]`。临时页图仅写入包内 `tmp/pdf-library-ocr/`，完成后清理，不放入交付 ZIP。
 
-缺工具、缺语言数据、执行失败、未处理候选页或低置信度结果都会进入 OCR 报告。`build --strict` / `verify --strict` 返回退出码 **2**，保留已完成结果供检查；不能据此宣布完成严格交付。即使自动严格检查通过，也只表示文字/代码检查与已发现 OCR 问题满足自动门槛，仍需人工视觉检查。OCR 置信度不是正确率证明。
+缺工具、缺语言数据/TSV 配置、执行失败、输出不是合法 TSV、合法 TSV 没有识别出文字、未处理候选页或低置信度，都会进入 OCR 报告并阻止严格交付。旧 OCR 条目缺少 TSV 格式校验凭据时，请用原 PDF 和相同设置重新运行 `build`；如果重新识别失败，保留原索引和 Markdown，不把它们当作本次识别成功。`build --strict` / `verify --strict` 返回退出码 **2**，保留已完成结果供检查；不能据此宣布完成严格交付。即使自动严格检查通过，也只表示文字/代码检查与已发现 OCR 问题满足自动门槛，仍需人工视觉检查。OCR 置信度不是正确率证明。
 
 ## 验证与纯 Markdown ZIP
 

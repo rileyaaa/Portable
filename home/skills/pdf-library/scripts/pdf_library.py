@@ -27,6 +27,12 @@ import uuid
 import zipfile
 
 SCHEMA = 1
+OCR_CONTRACT = "validated-tsv-1"
+OCR_TSV_FIELDS = (
+    "level", "page_num", "block_num", "par_num", "line_num", "word_num",
+    "left", "top", "width", "height", "conf", "text",
+)
+OCR_UNAVAILABLE = ("missing", "failed")
 APPLICATION_ID = 1129335857
 REPORTS = ("INDEX.md", "VALIDATION.md", "OCR.md", "SHA256.md")
 CODE = re.compile(
@@ -368,6 +374,58 @@ def _dependencies():
     return pymupdf, pymupdf4llm
 
 
+def _parse_ocr_tsv(contents: str, raw: str) -> tuple[str, str, str]:
+    """Interpret real one-image Tesseract TSV, never default/plain OCR output."""
+    if not contents or len(contents) > 4 * 1024 * 1024:
+        raise ValueError("missing or oversized OCR TSV")
+    rows = csv.reader(io.StringIO(contents, newline=""), delimiter="\t", quoting=csv.QUOTE_NONE)
+    if tuple(next(rows, ())) != OCR_TSV_FIELDS:
+        raise ValueError("unexpected OCR TSV header")
+    lines = {}
+    uncertain = saw_page = False
+    for count, fields in enumerate(rows, 1):
+        if count > 65536 or len(fields) != len(OCR_TSV_FIELDS):
+            raise ValueError("invalid OCR TSV row")
+        if (not all(re.fullmatch(r"[0-9]{1,9}", part) for part in fields[:10])
+                or not re.fullmatch(r"-?[0-9]{1,3}(?:\.[0-9]{1,9})?", fields[10])):
+            raise ValueError("invalid OCR TSV coordinates or confidence")
+        level, page, block, par, line, word, _, _, width, height = map(int, fields[:10])
+        text = fields[11].strip()
+        confidence = float(fields[10])
+        if page != 1 or not 1 <= level <= 5:
+            raise ValueError("unexpected OCR TSV page or level")
+        if level == 1:
+            if saw_page or count != 1 or any((block, par, line, word)) or width == 0 or height == 0:
+                raise ValueError("invalid OCR TSV image row")
+            saw_page = True
+        elif not saw_page:
+            raise ValueError("missing OCR TSV image row")
+        if level < 5:
+            if text or confidence != -1:
+                raise ValueError("unexpected OCR TSV non-word values")
+            continue
+        if (not all((block, par, line, word, width, height)) or
+                not 0 <= confidence <= 100 or re.search(r"[\x00-\x1f\x7f]", fields[11])):
+            raise ValueError("invalid OCR TSV word")
+        if not text:
+            # The real Chinese OCR engine emits separator-only word boxes.
+            # Check their fields but do not count them as recognized text.
+            continue
+        if confidence < 70:
+            text = "[疑似：" + text + "]"
+            uncertain = True
+        lines.setdefault((block, par, line), []).append(text)
+    if not saw_page:
+        raise ValueError("missing OCR TSV image row")
+    if not lines:
+        return "", "empty", "OCR returned valid TSV but no words; inspect the page visually"
+    source = normalized(raw)
+    novel = [" ".join(words) for words in lines.values()
+             if normalized(" ".join(words)) not in source]
+    return "\n".join(novel), "low-confidence" if uncertain else "processed", \
+        "OCR requires visual spot checks; confidence is not a correctness guarantee"
+
+
 def _ocr(page, *, language: str, raw: str) -> tuple[str, str, str]:
     if not re.fullmatch(r"[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*", language):
         raise ValueError("Invalid OCR language list")
@@ -375,6 +433,8 @@ def _ocr(page, *, language: str, raw: str) -> tuple[str, str, str]:
     data = checked(ROOT / "tool/ocr/tesseract/tessdata")
     if not executable.is_file() or not data.is_dir():
         return "", "missing", "Package-local Tesseract/tessdata missing"
+    if not checked(data / "configs/tsv").is_file():
+        return "", "missing", "Package-local OCR TSV config missing (tessdata/configs/tsv)"
     for name in language.split("+"):
         if not checked(data / (name + ".traineddata")).is_file():
             return "", "missing", "Requested package-local OCR language data missing"
@@ -397,25 +457,12 @@ def _ocr(page, *, language: str, raw: str) -> tuple[str, str, str]:
             )
         except (OSError, subprocess.SubprocessError):
             return "", "failed", "Package-local OCR failed or timed out"
-        lines, uncertain = {}, False
-        for record in csv.DictReader(io.StringIO(run.stdout), delimiter="\t"):
-            word = (record.get("text") or "").strip()
-            if not word:
-                continue
-            confidence = float(record.get("conf", "-1"))
-            if confidence < 0:
-                continue
-            if confidence < 70:
-                word = "[疑似：" + word + "]"
-                uncertain = True
-            key = tuple(record.get(key) for key in
-                        ("page_num", "block_num", "par_num", "line_num"))
-            lines.setdefault(key, []).append(word)
-        source = normalized(raw)
-        novel = [" ".join(words) for words in lines.values()
-                 if normalized(" ".join(words)) not in source]
-        return "\n".join(novel), "low-confidence" if uncertain else "processed", \
-            "OCR requires visual spot checks; confidence is not a correctness guarantee"
+        except UnicodeError:
+            return "", "failed", "Package-local OCR returned invalid UTF-8"
+        try:
+            return _parse_ocr_tsv(run.stdout, raw)
+        except (csv.Error, ValueError):
+            return "", "failed", "Package-local OCR returned invalid TSV"
 
 
 def _render_document(path: Path, *, ocr: str, language: str) -> list[dict]:
@@ -467,6 +514,24 @@ def _check_owned_output(library: Path, row) -> None:
                          "use a new library instead of overwriting user changes")
 
 
+def _current_ocr_receipt(signature: str) -> bool:
+    try:
+        fields = json.loads(signature)
+    except (TypeError, ValueError):
+        return False
+    return (isinstance(fields, list) and len(fields) == 6
+            and fields[3] in ("auto", "all") and fields[-1] == OCR_CONTRACT)
+
+
+def _legacy_ocr_documents(connection) -> set[str]:
+    # An old "processed" row cannot distinguish valid TSV from plaintext.
+    # Read and flag it; never delete/migrate the database at open time.
+    return {row["document"] for row in connection.execute(
+        "SELECT DISTINCT d.document,d.signature FROM documents d JOIN pages p "
+        "ON p.document=d.document WHERE p.ocr_status IN ('processed','low-confidence')"
+    ) if not _current_ocr_receipt(row["signature"])}
+
+
 def _summary(connection) -> dict:
     totals = connection.execute(
         "SELECT count(*),coalesce(sum(text_total),0),coalesce(sum(text_matched),0),"
@@ -475,11 +540,16 @@ def _summary(connection) -> dict:
     incomplete = connection.execute(
         "SELECT count(*) FROM pages WHERE ocr_status NOT IN ('processed','not-flagged')"
     ).fetchone()[0]
+    legacy = _legacy_ocr_documents(connection)
+    legacy_success = sum(row[1] for row in connection.execute(
+        "SELECT document,count(*) FROM pages WHERE ocr_status='processed' GROUP BY document"
+    ) if row[0] in legacy)
+    incomplete += legacy_success
     return dict(
         documents=connection.execute("SELECT count(*) FROM documents").fetchone()[0],
         pages=totals[0], text_coverage=1.0 if totals[1] == 0 else totals[2] / totals[1],
         code_coverage=1.0 if totals[3] == 0 else totals[4] / totals[3],
-        detected_code_lines=totals[3], incomplete_ocr_pages=incomplete,
+        detected_code_lines=totals[3], incomplete_ocr_pages=incomplete, legacy_ocr_documents=len(legacy),
         strict_ok=totals[0] > 0 and totals[1] == totals[2] and
                   totals[3] == totals[4] and incomplete == 0,
     )
@@ -509,13 +579,21 @@ def _reports(library: Path, connection, summary: dict) -> None:
         f"- 自动严格检查：{'通过' if summary['strict_ok'] else '未完成'}；"
         "这不是视觉/OCR 正确率 100% 的声明。",
     ]
+    retained = summary.get("retained_ocr_documents", 0)
+    if retained:
+        validation.append(f"- OCR 更新失败，保留 {retained} 份原索引/Markdown；请修复 OCR 配置后重试。")
+    legacy = _legacy_ocr_documents(connection)
     ocr = ["# OCR 校验报告", "",
            "不覆盖原文字层，不保存图片到交付 ZIP。未被自动标记的页面也可能需要人工检查。",
            "", "| 文档 | 页 | 状态 | 原因 |", "| --- | ---: | --- | --- |"]
     for row in connection.execute(
         "SELECT document,page,ocr_status,ocr_reason FROM pages ORDER BY document,page"
     ):
-        ocr.append("| " + " | ".join(str(x).replace("|", "\\|") for x in row) + " |")
+        document, page, status, reason = row
+        if document in legacy and status in ("processed", "low-confidence"):
+            status, reason = "legacy-unverified", "旧条目没有 TSV 格式校验；请重新运行 OCR 构建"
+        ocr.append("| " + " | ".join(str(x).replace("|", "\\|") for x in
+                                     (document, page, status, reason)) + " |")
     for name, lines in zip(REPORTS, (index, validation, ocr, checksums)):
         _write(library / name, "\n".join(lines) + "\n")
 
@@ -619,9 +697,12 @@ def build_library(input_path: Path, library_path: Path, *, ocr="none",
         raise ValueError("--prune requires the previously registered source directory")
     items = _pdfs(source)
     pymupdf, formatter = _dependencies()
-    signature = json.dumps([SCHEMA, pymupdf.VersionBind, formatter.__version__, ocr, language])
+    signature_fields = [SCHEMA, pymupdf.VersionBind, formatter.__version__, ocr, language]
+    if ocr != "none":
+        signature_fields.append(OCR_CONTRACT)
+    signature = json.dumps(signature_fields)
     connection = _database(library, create=True, validate_outputs=True)
-    reused = removed = 0
+    reused = removed = retained = 0
     try:
         connection.execute("BEGIN IMMEDIATE")
         settings = connection.execute(
@@ -665,13 +746,25 @@ def build_library(input_path: Path, library_path: Path, *, ocr="none",
             pages = _render_document(path, ocr=ocr, language=language)
             if sha256(path) != digest:
                 raise ValueError(f"Source PDF changed during conversion; retry: {name}")
+            if (ocr != "none" and previous and previous["source_sha"] == digest
+                    and any(page["ocr_status"] in OCR_UNAVAILABLE for page in pages)
+                    and connection.execute(
+                        "SELECT 1 FROM pages WHERE document=? AND ocr_status IN "
+                        "('processed','low-confidence') LIMIT 1", (name,)
+                    ).fetchone()):
+                # A failed refresh must not discard already-indexed OCR text.
+                # Leave both the prior bytes and receipt for another attempt.
+                retained += 1
+                continue
             _journal_output(library, connection, name, previous, digest, signature, pages)
         if prune:
             for name in sorted(old.keys() - current):
                 _journal_output(library, connection, name, old[name])
                 removed += 1
         summary = _summary(connection)
-        summary.update(reused=reused, removed=removed)
+        summary.update(reused=reused, removed=removed, retained_ocr_documents=retained)
+        if retained:
+            summary["strict_ok"] = False
         _reports(library, connection, summary)
         return summary
     finally:

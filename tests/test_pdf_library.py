@@ -325,6 +325,69 @@ class PdfLibraryTests(unittest.TestCase):
                 text = (library / "manuals/scanned.md").read_text(encoding="utf-8")
                 self.assertIn("RECOVERED_TEXT", text)
 
+    def test_ocr_tsv_contract_rejects_plaintext_invalid_and_partial_output(self):
+        header = "\t".join(self.module.OCR_TSV_FIELDS) + "\n"
+        page = "1\t1\t0\t0\t0\t0\t0\t0\t200\t100\t-1\t\n"
+        good = "5\t1\t1\t1\t1\t1\t20\t40\t80\t15\t84.7\tREAL TEXT\n"
+        grouped = "5\t1\t1\t1\t1\t2\t92\t40\t30\t15\t67.0\tWORD\n"
+        parse = self.module._parse_ocr_tsv
+        self.assertEqual(parse((header + page + good).replace("\n", "\r\n"), "")[:2],
+                         ("REAL TEXT", "processed"))
+        self.assertEqual(parse(header + page + good + grouped, "")[:2],
+                         ("REAL TEXT [疑似：WORD]", "low-confidence"))
+        self.assertEqual(parse(header + page, "")[:2], ("", "empty"))
+        separator = "5\t1\t1\t1\t1\t1\t20\t40\t7\t15\t95.0\t \n"
+        self.assertEqual(parse(header + page + separator, "")[:2], ("", "empty"))
+        for invalid in ("", "Plain OCR text\n", header, header + good,
+                        header + page + good + "partial malformed\n",
+                        header + page + good.replace("84.7", "nan"),
+                        header + page + good.replace("84.7", "101.5"),
+                        header + page + good.replace("5\t1\t", "5\t2\t")):
+            with self.subTest(invalid=invalid[-25:]), self.assertRaises(ValueError):
+                parse(invalid, "")
+
+    def test_legacy_ocr_receipt_does_not_pass_and_failed_refresh_keeps_index(self):
+        import sqlite3
+
+        self.create_scanned_pdf()
+        with mock.patch.object(self.module, "_ocr", return_value=("OLD_OCR", "processed", "test prior")):
+            prior = self.module.build_library(self.input, self.library, ocr="auto")
+        self.assertTrue(prior["strict_ok"])
+        db = self.library / "_index.sqlite3"
+        out = self.library / "manuals/scanned.md"
+        with sqlite3.connect(db) as con:
+            value = con.execute("SELECT signature FROM documents").fetchone()[0]
+            previous = json.loads(value)[:-1]
+            con.execute("UPDATE documents SET signature=?", (json.dumps(previous),))
+        originals = (out.read_bytes(), db.read_bytes())
+        strict = self.module.verify_library(self.library)
+        self.assertFalse(strict["strict_ok"])
+        self.assertEqual(strict["legacy_ocr_documents"], 1)
+        self.assertEqual(strict["incomplete_ocr_pages"], 1)
+        self.assertEqual((out.read_bytes(), db.read_bytes()), originals)
+        with mock.patch.object(self.module, "_ocr", return_value=("", "missing", "test missing TSV")):
+            retained = self.module.build_library(self.input, self.library, ocr="auto")
+        self.assertEqual(retained["retained_ocr_documents"], 1)
+        self.assertFalse(retained["strict_ok"])
+        self.assertEqual((out.read_bytes(), db.read_bytes()), originals)
+        self.assertIn("legacy-unverified", (self.library / "OCR.md").read_text(encoding="utf-8"))
+        self.assertEqual(self.module.search_library(self.library, "OLD_OCR")[0]["page"], 1)
+        with mock.patch.object(self.module, "_ocr", return_value=("NEW_OCR", "processed", "test real format")):
+            refreshed = self.module.build_library(self.input, self.library, ocr="auto")
+        self.assertTrue(refreshed["strict_ok"])
+        self.assertEqual(refreshed["legacy_ocr_documents"], 0)
+        self.assertEqual(refreshed["reused"], 0)
+        self.assertFalse(self.module.search_library(self.library, "OLD_OCR"))
+        self.assertEqual(self.module.search_library(self.library, "NEW_OCR")[0]["page"], 1)
+
+    def test_ocr_valid_empty_page_requires_visual_check(self):
+        self.create_scanned_pdf()
+        with mock.patch.object(self.module, "_ocr", return_value=("", "empty", "no OCR words")):
+            result = self.module.build_library(self.input, self.library, ocr="auto", strict=True)
+        self.assertFalse(result["strict_ok"])
+        self.assertEqual(result["incomplete_ocr_pages"], 1)
+        self.assertIn("empty", (self.library / "OCR.md").read_text(encoding="utf-8"))
+
     def test_scan_without_ocr_is_incomplete_in_strict_mode(self):
         self.create_scanned_pdf()
         result = self.module.build_library(
