@@ -1,0 +1,199 @@
+name: Portable exact Git-free Windows functional QA v1
+'on':
+  push:
+    branches: [main]
+    paths: ['ci/portable-gitfree-native-v1/ready-294ab9f-native-once-v1']
+permissions: {}
+concurrency:
+  group: portable-gitfree-native-exact-v1
+  cancel-in-progress: false
+jobs:
+  bounded-native-roles:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - name: Verify exact public inputs and record only bounded native verdicts
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          try {
+            if ($env:RUNNER_TOOL_CACHE -cnotmatch '^[A-Za-z]:\\') { throw 'stock' }
+            $exe = Join-Path -Path $env:RUNNER_TOOL_CACHE -ChildPath 'Python\3.12.10\x64\python.exe'
+            if ([IO.Path]::GetFullPath($exe) -ine $exe) { throw 'stock' }
+            if (([IO.DriveInfo]::new([IO.Path]::GetPathRoot($exe))).DriveType -ne [IO.DriveType]::Fixed) { throw 'stock' }
+            $item = Get-Item -LiteralPath $exe -Force
+            if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'stock' }
+            $parent = $item.Directory
+            while ($parent) {
+              if (($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'stock' }
+              $parent = $parent.Parent
+            }
+            $lines = @(
+          @'
+          """Prospective one-run launcher, with no entry until the exact local plan is rendered."""
+          import hashlib,io,json,os,re,ssl,stat,struct,sys,time,types,zlib
+          from pathlib import Path
+          from urllib.request import Request,build_opener,HTTPSHandler,HTTPRedirectHandler,ProxyHandler
+          REPO='rileyaaa/Portable';REPO_ID='1426337408'
+          PARENT='3d580933588dd6a495a15153d6005ab123dc5294'
+          PREFIX='ci/portable-gitfree-native-v1/'
+          WORKFLOW='.github/workflows/portable-gitfree-native-v1.yml'
+          MARKER=PREFIX+'ready-294ab9f-native-once-v1'
+          CONTROL=PREFIX+'controller.json'
+          ROLES=('F2FS_NORMAL','F2FS_CASEFOLD','PIP','HOST_BROWSER')
+          CAP=300000
+          
+          def must(p,c):
+           if not p:raise ValueError(c)
+          
+          def strict(rows):
+           d={}
+           for k,v in rows:
+            must(k not in d,'DUPLICATE_KEY');d[k]=v
+           return d
+          
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def blob(b):return hashlib.sha1(('blob '+str(len(b))+'\0').encode()+b).hexdigest()
+          def sha1(v):return type(v) is str and re.fullmatch(r'[a-f0-9]{40}',v)
+          def canonical_json(d):return json.dumps(d,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')
+          
+          class Direct(HTTPRedirectHandler):
+           def redirect_request(self,*args,**kw):raise ValueError('UNEXPECTED_REDIRECT')
+          
+          def no_credentials_network():
+           deny={'SSL_CERT_FILE','SSL_CERT_DIR','SSLKEYLOGFILE','CURL_CA_BUNDLE','REQUESTS_CA_BUNDLE'}
+           must(not deny&{k.upper() for k in os.environ},'TLS_OVERRIDE')
+           tls=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT);tls.minimum_version=ssl.TLSVersion.TLSv1_2;tls.load_default_certs()
+           must(tls.check_hostname and tls.verify_mode==ssl.CERT_REQUIRED,'TLS_UNVERIFIED')
+           return build_opener(Direct(),ProxyHandler({}),HTTPSHandler(context=tls))
+          
+          def read_exact(source,cap,deadline=None):
+           out=bytearray()
+           while True:
+            if deadline is not None:must(time.monotonic()<deadline,'CONTROL_DEADLINE')
+            block=(source.read1 if deadline is not None else source.read)(min(cap-len(out)+1,65536))
+            if deadline is not None:must(time.monotonic()<deadline,'CONTROL_DEADLINE')
+            if not block:return bytes(out)
+            out+=block;must(len(out)<=cap,'CONTROL_CAP')
+          
+          def single_get(opener,url,cap):
+           request=Request(url,method='GET',headers={'Accept-Encoding':'identity','User-Agent':'Portable-source-admission/1','Connection':'close'})
+           deadline=time.monotonic()+15
+           with opener.open(request,timeout=9) as reply:
+            must(reply.status==200 and reply.geturl()==url and not reply.headers.get('Link') and
+                 reply.headers.get_all('Content-Encoding',[]) in ([],['identity']),'CONTROL_RESPONSE')
+            return read_exact(reply,cap,deadline)
+          
+          def event_manifest(e,current):
+           must(sha1(current) and current!=PARENT and (e['before'],e['after'],e['ref'])==(PARENT,current,'refs/heads/main'),'EVENT_PARENT')
+           must((e['forced'],e['created'],e['deleted'])==(False,False,False) and e['repository']['id']==int(REPO_ID) and
+                e['repository']['full_name']==REPO,'EVENT_IDENTITY')
+           c=e['commits'];must(type(c) is list and len(c)==1 and c[0]['id']==e['head_commit']['id']==current,'EVENT_SINGLE_COMMIT')
+          
+          def rest_manifest(e,current,known):
+           must(e['sha']==current and sha1(e['commit']['tree']['sha']) and [p['sha'] for p in e['parents']]==[PARENT],'REST_PARENT')
+           fs=e['files'];must(type(fs) is list and len(fs)==3,'REST_FILE_COUNT')
+           found={}
+           for f in fs:
+            p=f['filename'];b=f['sha']
+            must(p not in found and f['status']=='added' and 'previous_filename' not in f and sha1(b),'REST_SOURCE_PATHS')
+            found[p]=b
+           must(found.keys()=={WORKFLOW,MARKER,CONTROL} and all(found[k]==v for k,v in known.items()),'REST_SOURCE_IDENTITY')
+          
+          def validate_envelope(body,n,digest):
+           must(len(body)==n and len(body)<=CAP and sha(body)==digest,'CONTROLLER_ENVELOPE_PIN')
+           e=json.loads(body,object_pairs_hook=strict)
+           must(canonical_json(e)==body and e['v']==1 and e['scope']=='QA_SOURCE_ONLY' and set(e)=={'v','scope','modules'},'CONTROLLER_SCHEMA')
+           out={};paths=set()
+           for p,r in e['modules'].items():
+            must(len(p)<=180 and re.fullmatch(r'[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*\.(?:py|json)',p) and
+                 not {'.','..','.git'}&set(p.split('/')) and p.casefold() not in paths and set(r)=={'bytes','sha256','utf8'},'CONTROLLER_MEMBER_SCOPE')
+            data=r['utf8'].encode('utf-8')
+            must(b'\0' not in data and 0<len(data)==r['bytes']<=48000 and sha(data)==r['sha256'],'CONTROLLER_MEMBER_PIN')
+            if p.endswith('.py'):compile(data,'<sealed-qa-control>','exec')
+            paths.add(p.casefold());out[p]=data
+           must(len(out)==25,'CONTROLLER_MEMBER_COUNT')
+           return out
+          
+          def import_owned(name,b):
+           must(name not in sys.modules,'CONTROLLER_IMPORT_COLLISION')
+           m=types.ModuleType(name);m.__file__='<sealed-qa-control>';sys.modules[name]=m
+           exec(compile(b,'<sealed-qa-control>','exec'),m.__dict__)
+           return m
+          
+          def core(files):
+           for name in ('owned_tree','windows_handle_tree','vault'):m=import_owned(name,files[name+'.py'])
+           return m
+          
+          def stage_controls(v,files):
+           for path,b in files.items():
+            v.put(path,io.BytesIO(b),len(b),sha(b))
+            with v.read(path) as f:must(f.read()==b,'CONTROLLER_EXCLUSIVE_READBACK')
+          
+          def load_controls(v):
+           root=v.path;old=list(sys.path);sys.path.insert(0,str(root))
+           try:
+            import binding,runner
+            return runner,binding.controls(root)
+           finally:sys.path[:]=old
+          
+          def fail(stage):
+           return {'bootstrap':stage,'native':'NOT_RUN','outcome':'INCOMPLETE','accepted':False,'release':False}
+          
+          def main(n,digest,cb,mb):
+           phase='STOCK_PATH';controller_stage=None;report=None
+           try:
+            # PowerShell independently pins the executable and non-reparse chain before
+            # starting this CPython; replicate stock image, bitness and ambient scope checks.
+            e=os.environ;current=e['GITHUB_SHA'];parent=Path(e['RUNNER_TEMP']);stock=Path(e['RUNNER_TOOL_CACHE'])/'Python/3.12.10/x64/python.exe'
+            must(os.name=='nt' and sys.flags.isolated and sys.dont_write_bytecode and sys.version_info[:3]==(3,12,10) and
+                 sys.implementation.name=='cpython' and struct.calcsize('P')==8 and zlib.ZLIB_VERSION==zlib.ZLIB_RUNTIME_VERSION=='1.3.1' and
+                 stock.is_absolute() and stock==Path(sys.executable).resolve(strict=True) and stock.resolve(strict=True)==stock,'HOST_CPYTHON')
+            phase='HOST_SCOPE'
+            fixed={'GITHUB_ACTIONS':'true','GITHUB_REPOSITORY':REPO,'GITHUB_REPOSITORY_ID':REPO_ID,'GITHUB_EVENT_NAME':'push','GITHUB_REF':'refs/heads/main',
+                   'GITHUB_RUN_ATTEMPT':'1','RUNNER_OS':'Windows','RUNNER_ARCH':'X64','RUNNER_ENVIRONMENT':'github-hosted','GITHUB_WORKFLOW_REF':REPO+'/'+WORKFLOW+'@refs/heads/main'}
+            must(all(e.get(k)==v for k,v in fixed.items()) and e.get('GITHUB_WORKFLOW_SHA')==current and sha1(current) and re.fullmatch(r'[0-9]{1,20}',e.get('GITHUB_RUN_ID','')),'HOST_SCOPE')
+            phase='PUSH_EVENT';event=Path(e['GITHUB_EVENT_PATH']);st=event.lstat()
+            must(event.is_absolute() and 0<st.st_size<=600000 and stat.S_ISREG(st.st_mode) and not getattr(st,'st_file_attributes',0)&1024,'EVENT_FILE_SCOPE')
+            with event.open('rb') as f:ev=json.loads(read_exact(f,600000),object_pairs_hook=strict)
+            event_manifest(ev,current)
+            phase='PUBLIC_COMMIT_SCOPE';op=no_credentials_network()
+            checked=single_get(op,'https://api.github.com/repos/'+REPO+'/commits/'+current,600000)
+            rest_manifest(json.loads(checked,object_pairs_hook=strict),current,{CONTROL:cb,MARKER:mb})
+            phase='PUBLIC_CONTROL_ENVELOPE';raw=single_get(op,'https://raw.githubusercontent.com/'+REPO+'/'+current+'/'+CONTROL,n)
+            must(blob(raw)==cb,'CONTROLLER_GIT_BLOB')
+            files=validate_envelope(raw,n,digest)
+            phase='NATIVE_CONTROL_VAULT'
+            v=core(files);b=v.NativeBackend();v.assert_public_host(e,parent,stock,get_arch=b.process_arch)
+            controller_stage=v.BuildVault(b,parent);stage_controls(controller_stage,files)
+            phase='NATIVE_MODULE_BINDING';runner,d=load_controls(controller_stage)
+            admission=runner.Admission(True,current,mb)
+            phase='NATIVE_SCOPED_BATCH'
+            report=runner.integrate_native(admission,d,parent,stock)
+           except Exception:
+            report=fail(phase)
+           finally:
+            cleanup='NOT_RUN_NO_CONTROL_ROOT'
+            if controller_stage is not None:
+             try:must(controller_stage.finish()['root_absent'],'CONTROL_ROOT_LEFT');cleanup='NATIVE_OWNED_CONTROL_ROOT_ABSENT'
+             except Exception:controller_stage.close_no_delete();cleanup='REFUSED'
+            if report is None:report=fail('NO_RECEIPT')
+            report['control_disposal']=cleanup
+            if cleanup=='REFUSED':report['outcome']='INCOMPLETE'
+           print(canonical_json(report).decode('ascii'),flush=True)
+           return 0 if report['outcome']=='SCOPED_NATIVE_EVIDENCE_ONLY' else 2
+          
+          sys.exit(main(294180,'a014e26e89ad58c6a1cf5996d7e8b247901e6f6998a966f0d7a46ed2cd1915fe','77add0909f4ded22e796198330ba20c6f6c543ac','43dfb180a236b466294fd471da274360229b3781'))
+          '@ | & $exe -I -B - 2>$null
+            )
+            $nativeExit = $LASTEXITCODE
+            if ($lines.Count -ne 1 -or $lines[0] -isnot [string] -or $lines[0].Length -gt 3900 -or $lines[0] -cnotmatch '^\{[A-Za-z0-9_":,{}-]+\}$') { throw 'receipt' }
+            $row = ConvertFrom-Json -InputObject $lines[0]
+            if ($row.release -isnot [bool] -or $row.release -or $row.accepted -isnot [bool] -or $row.accepted -or @('SCOPED_NATIVE_EVIDENCE_ONLY','INCOMPLETE') -cnotcontains $row.outcome) { throw 'scope' }
+            if (($nativeExit -eq 0) -ne ($row.outcome -ceq 'SCOPED_NATIVE_EVIDENCE_ONLY')) { throw 'exit' }
+            Write-Output $lines[0]
+            exit $nativeExit
+          } catch {
+            Write-Output '{"bootstrap":"LAUNCHER_REFUSED","native":"NOT_RUN","outcome":"INCOMPLETE","accepted":false,"release":false}'
+            exit 2
+          }
