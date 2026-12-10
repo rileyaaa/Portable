@@ -19,6 +19,7 @@ from office.helpers import portable_temporary_directory, resolve_portable_path
 from office.soffice import get_soffice_env, get_soffice_executable, run_soffice
 
 from openpyxl import load_workbook
+from openpyxl.formula.tokenizer import Token, Tokenizer, TokenizerError
 
 MACRO_FILENAME = "Module1.xba"
 SOFFICE_MISSING = "package-local LibreOffice is missing under tool/office/libreoffice"
@@ -72,6 +73,27 @@ def setup_libreoffice_macro(profile_dir: Path, timeout=30):
     return url, None
 
 
+def _range_operands(expression):
+    # A name or a reference is an operand of subtype RANGE. For example,
+    # LEN("NamedRange") contains an operand of subtype TEXT, not a reference.
+    source = expression if expression.startswith("=") else "=" + expression
+    return [item.value for item in Tokenizer(source).items
+            if item.type == Token.OPERAND and item.subtype == Token.RANGE]
+
+
+def _scoped_name(operand, local_names, global_names, all_local_names):
+    # Excel names are case-insensitive. A sheet-scoped name takes precedence;
+    # for a qualified reference use that sheet's scope, not the caller's.
+    sheet, sep, name = operand.removeprefix("@").rpartition("!")
+    key = name.casefold()
+    scope = local_names
+    if sep:
+        if sheet.startswith("'") and sheet.endswith("'"):
+            sheet = sheet[1:-1].replace("''", "'")
+        scope = all_local_names.get(sheet.casefold(), {})
+    return scope.get(key, global_names.get(key))
+
+
 def external_links_at_risk(filename):
     try:
         with zipfile.ZipFile(filename) as archive:
@@ -87,31 +109,54 @@ def external_links_at_risk(filename):
         values = load_workbook(filename, data_only=True)
         stack.callback(values.close)
 
-        external_names = [
-            name
-            for name, dn in formulas.defined_names.items()
-            if isinstance(getattr(dn, "value", None), str) and EXTERNAL_REF_RE.search(dn.value)
-        ]
-        name_re = (
-            re.compile(r"\b(" + "|".join(re.escape(n) for n in external_names) + r")\b")
-            if external_names
-            else None
-        )
-
+        global_names = {name.casefold(): dn for name, dn in formulas.defined_names.items()}
+        local_names = {
+            ws.title.casefold(): {name.casefold(): dn for name, dn in ws.defined_names.items()}
+            for ws in formulas.worksheets
+        }
+        name_cache = {}
         at_risk = []
-        for sheet in formulas.sheetnames:
-            ws = formulas[sheet]
-            if not hasattr(ws, "iter_rows"):  
-                continue
-            cached = values[sheet]
+        for ws in formulas.worksheets:
+            cached = values[ws.title]
+            scope = local_names[ws.title.casefold()]
             for row in ws.iter_rows():
                 for cell in row:
-                    v = cell.value
-                    if not (isinstance(v, str) and v.startswith("=")):
+                    if cell.data_type != "f" or cached[cell.coordinate].value is not None:
                         continue
-                    reaches_out = EXTERNAL_REF_RE.search(v) or (name_re and name_re.search(v))
-                    if reaches_out and cached[cell.coordinate].value is None:
-                        at_risk.append(f"{sheet}!{cell.coordinate}")
+                    formula = cell.value if isinstance(cell.value, str) else getattr(cell.value, "text", None)
+                    try:
+                        if not isinstance(formula, str) or not formula.startswith("="):
+                            raise TokenizerError("unsupported worksheet formula representation")
+                        reaches_out = False
+                        for ref in _range_operands(formula):
+                            if EXTERNAL_REF_RE.search(ref):
+                                reaches_out = True
+                                break
+                            named = _scoped_name(ref, scope, global_names, local_names)
+                            if named is None:
+                                continue
+                            # Do not parse unrelated names or repeat work for
+                            # the same definition referenced by many cells.
+                            key = id(named)
+                            if key not in name_cache:
+                                target = named.value
+                                name_cache[key] = isinstance(target, str) and any(
+                                    EXTERNAL_REF_RE.search(part) for part in _range_operands(target)
+                                )
+                            if name_cache[key]:
+                                reaches_out = True
+                                break
+                    except (TokenizerError, IndexError):
+                        # Some Excel formulas (e.g. spilled-range references)
+                        # are not recognized by the bundled tokenizer. With
+                        # external links and no cached result, do not proceed
+                        # on the assumption that they are safe.
+                        raise ValueError(
+                            f"Cannot verify external link references in {ws.title}!{cell.coordinate}; "
+                            "formula is not supported by the link checker"
+                        ) from None
+                    if reaches_out:
+                        at_risk.append(f"{ws.title}!{cell.coordinate}")
         return at_risk
 
 
