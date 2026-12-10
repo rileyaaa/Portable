@@ -1,0 +1,304 @@
+name: Portable 0.175 exact focused per-stage diagnostics (no release)
+'on':
+  push:
+    branches: [main]
+    paths: ['ci/portable-175-focus-652a565-v2/ready-focus-652a565-once-v2']
+permissions: {}
+concurrency:
+  group: portable-focus-652a565-once-v2
+  cancel-in-progress: false
+jobs:
+  focus:
+    if: github.repository == 'rileyaaa/Portable' && github.repository_id == '1426337408' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.forced == false && github.event.before == 'a60c88e0260dc073ddcac9c9f01ecc144013256c' && github.run_attempt == '1'
+    runs-on: windows-2022
+    timeout-minutes: 105
+    steps:
+      - name: Validate the same inputs and report each diagnostic stage separately
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $trusted = Join-Path $env:RUNNER_TOOL_CACHE 'Python\3.12.10\x64\python.exe'
+          if (-not (Test-Path -LiteralPath $trusted -PathType Leaf)) { throw 'Exact preinstalled CPython unavailable' }
+          @'
+          import runpy
+          import hashlib, json, os, re, shutil, stat, subprocess, sys, threading, time, urllib.request, zlib
+          from pathlib import Path
+
+          REPO = "rileyaaa/Portable"
+          PREVIOUS = "a60c88e0260dc073ddcac9c9f01ecc144013256c"
+          HISTORY_REVISION = "3cbd15bec558a8434243d4c96e4a469d75d181e9"
+          PREFIX = "ci/portable-175-focus-652a565-v2/"
+          FLAG = "ready-focus-652a565-once-v2"
+          EXACT_TARGET = "652a565fd3f4d32d397346e4c71bb5b121ac950f022491b7fb063150c70631cb"
+          HISTORY = "ci/portable-175-same-members/"
+          OLD_MANIFEST = "3beb5ef6ce052a0eb4ffa601254314fb0209016cd6267ee916b6e73aaab55d0e"
+          CONTROL_MANIFEST = "8c30fbf2b74c1725eab272860fe574a83ae017298c48fc9e43c72d6950a958cb"
+          REQUIRED_SOURCE = set(['focus/exact-one-member-delta.json', 'focus/focused_revalidation.py', 'focus/owned_identity.py', 'focus/restore_exact_zip.py', 'focus/test_excel_external_link_guard.py', 'focus/windows_pdf_runtime_probe.py', 'frozen_zip_bridge.py', 'independent_receipts.py', 'owned_identity.py', 'stage_lifecycle.py', 'successor-manifest-template.json'])
+          REQUIRED_OLD = set(("candidate.bundle.b64 capture-runner.py collector-acquisition.py collector-preflight.py direct-package.py "
+                              "direct_materialize.py fixture-pins.json fixture_install.py freeze_smoke.py harness_protocol.py "
+                              "normal-version-probe.py offline_converter_smoke.cjs prepare-same-member.py qa-write-witness.py "
+                              "ready-fd88d36f-audited3 resume-probe.py run-native-group.ps1 runtime-plan.json "
+                              "sanitize-receipts.py tool-surface-diagnostics.py trace-scope.py winjob-fallback.py").split())
+
+          class Refused(RuntimeError): pass
+
+          def require(value, reason):
+              if not value:
+                  raise Refused(reason)
+
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+
+          def report(stage, **fields):
+              encoded = json.dumps({"stage": stage, **fields}, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+              require(len(encoded) <= 12000, "PUBLIC_RECEIPT_CAP")
+              print("PORTABLE_FOCUS=" + encoded, flush=True)
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  raise Refused("PUBLIC_SOURCE_REDIRECT_REFUSED")
+
+          def fetch(opener, revision, prefix, filename, size):
+              require(re.fullmatch(r"[0-9a-f]{40}", revision) is not None and 0 < size <= 196608,
+                      "PUBLIC_SOURCE_SCOPE")
+              require(all(re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", p, re.I) for p in filename.split("/")),
+                      "PUBLIC_SOURCE_NAME")
+              url = "https://raw.githubusercontent.com/" + REPO + "/" + revision + "/" + prefix + filename
+              request = urllib.request.Request(url, headers={"Accept":"text/plain","User-Agent":"portable-pinned-functional-validation"})
+              with opener.open(request, timeout=15) as response:
+                  require(response.status == 200 and response.geturl() == url, "PUBLIC_SOURCE_ENDPOINT")
+                  data = response.read(size + 1)
+              require(0 < len(data) <= size, "PUBLIC_SOURCE_BODY_CAP")
+              return data
+
+          def store(directory, name, data):
+              p = directory.joinpath(*name.split("/"))
+              p.parent.mkdir(parents=True, exist_ok=True)
+              require(p.parent.resolve(strict=True) == p.parent and p.parent.is_relative_to(directory), "SOURCE_STAGE_CONTAINMENT")
+              with p.open("xb") as stream:
+                  stream.write(data)
+
+          def manifest(opener, revision, prefix, name, expected, keys, cap):
+              data = fetch(opener, revision, prefix, name, 8192)
+              require(sha(data) == expected, "SOURCE_MANIFEST_CHANGED")
+              table = json.loads(data)
+              require(set(table) == keys and all(re.fullmatch(r"[0-9a-f]{64}", v) for v in table.values()), "SOURCE_MANIFEST_SHAPE")
+              bodies = {}
+              total = 0
+              for filename, expected_value in sorted(table.items()):
+                  body = fetch(opener, revision, prefix, filename, 196608)
+                  require(sha(body) == expected_value, "SOURCE_FILE_CHANGED")
+                  total += len(body)
+                  require(total <= cap, "SOURCE_TOTAL_CAP")
+                  bodies[filename] = body
+              return data, bodies, total
+
+          def job_context():
+              e = os.environ
+              require(os.name == "nt" and os.environ.get("RUNNER_OS") == "Windows" and e.get("RUNNER_ARCH") == "X64" and
+                      e.get("RUNNER_ENVIRONMENT") == "github-hosted" and e.get("GITHUB_ACTIONS") == "true" and
+                      e.get("GITHUB_REPOSITORY") == REPO and e.get("GITHUB_REPOSITORY_ID") == "1426337408" and
+                      e.get("GITHUB_REF") == "refs/heads/main" and e.get("GITHUB_EVENT_NAME") == "push" and
+                      e.get("GITHUB_RUN_ATTEMPT") == "1", "NAMED_HOSTED_EVENT_REQUIRED")
+              rev = e.get("GITHUB_SHA", "")
+              runid = e.get("GITHUB_RUN_ID", "")
+              require(re.fullmatch(r"[0-9a-f]{40}", rev) is not None and re.fullmatch(r"[0-9]{1,20}", runid) is not None,
+                      "RUN_IDENTITY")
+              event_path = Path(e["GITHUB_EVENT_PATH"])
+              require(event_path.is_file() and event_path.stat().st_size < 2_000_000, "EVENT_BODY_CAP")
+              event = json.loads(event_path.read_bytes())
+              require(event.get("before") == PREVIOUS and event.get("after") == rev and event.get("ref") == "refs/heads/main"
+                      and event.get("forced") is False and event.get("deleted") is False, "EVENT_PREDECESSOR")
+              tools = Path(e["RUNNER_TOOL_CACHE"]).resolve(strict=True)
+              py = tools / "Python" / "3.12.10" / "x64" / "python.exe"
+              require(py.resolve(strict=True) == Path(sys.executable).resolve(strict=True) and
+                      sys.version_info[:3] == (3, 12, 10) and zlib.ZLIB_VERSION == zlib.ZLIB_RUNTIME_VERSION == "1.3.1",
+                      "STOCK_HOST_PYTHON_OR_ZLIB")
+              root = Path(e["RUNNER_TEMP"]).resolve(strict=True)
+              require(root.is_absolute() and all(not getattr(p.lstat(), "st_file_attributes", 0) & 0x400
+                                                 for p in (*reversed(root.parents), root)), "RUNNER_TEMP_BOUNDARY")
+              require(shutil.disk_usage(root).free > 8 * 1024 ** 3, "RUNNER_DISK_BUDGET")
+              return rev, runid, root
+
+          def process(argv, env, folder, seconds, limit):
+              p = subprocess.Popen([str(x) for x in argv], cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+              received = bytearray()
+              overflow = threading.Event()
+              def copy():
+                  try:
+                      while block := p.stdout.read1(4096):
+                          if len(received) + len(block) > limit:
+                              overflow.set()
+                              return
+                          received.extend(block)
+                  except OSError:
+                      overflow.set()
+              worker = threading.Thread(target=copy, daemon=True)
+              worker.start()
+              deadline = time.monotonic() + seconds
+              try:
+                  while p.poll() is None and not overflow.is_set() and time.monotonic() < deadline:
+                      time.sleep(.05)
+                  require(p.poll() is not None, "CHILD_BOUNDS")
+                  worker.join(4)
+                  require(not worker.is_alive() and not overflow.is_set(), "CHILD_OUTPUT_NOT_BOUNDED")
+                  return p.returncode, bytes(received)
+              finally:
+                  if p.poll() is None:
+                      p.kill()
+                      p.wait(timeout=5)
+                  if not worker.is_alive():
+                      p.stdout.close()
+
+          def allowed_child_report(child):
+              require(len(child) < 32_000, "FOCUS_CHILD_RECEIPT_CAP")
+              data = json.loads(child)
+              require(set(data) == {"adb","archive_sha256","bridge_scratch_cleanup","functional_receipts",
+                                    "member_map_sha256","owned_scratch_cleanup","product_acceptance",
+                                    "recreated_exact_zip","release","runner","verified_members","write_isolation"} and
+                      data["archive_sha256"] == EXACT_TARGET and data["runner"] == "WINDOWS_X64" and
+                      data["verified_members"] == 9138 and data["product_acceptance"] is False and
+                      data["release"] is False and data["write_isolation"] == "NOT_INSTRUMENTED_UNVERIFIED" and
+                      data["bridge_scratch_cleanup"] is True and data["owned_scratch_cleanup"] is True,
+                      "FOCUSED_WINDOWS_RECEIPT")
+              require(set(data["functional_receipts"]) == {"excel","f2fs","pdf"}, "FOCUSED_WINDOWS_PROBE_ROLES")
+              require(set(data["functional_receipts"]["f2fs"]) == {"make_f2fs.exe","make_f2fs_casefold.exe"}, "FOCUSED_F2FS_ROLES")
+              return data
+
+          def fail_reason(output, known):
+              try:
+                  lines = output.decode("utf-8").splitlines()
+                  if lines:
+                      if "DIRECT_STAGE_FAILURE=" in lines[-1]:
+                          row = json.loads(lines[-1].split("DIRECT_STAGE_FAILURE=", 1)[-1])
+                          gate = row.get("gate")
+                          if isinstance(gate,str) and re.fullmatch(r"[a-z_]{1,70}", gate):
+                              return gate
+                      elif lines[-1].startswith("{"):
+                          row = json.loads(lines[-1])
+                          reason = row.get("reason")
+                          if isinstance(reason,str) and re.fullmatch(r"[A-Z0-9_]{1,80}", reason):
+                              return reason
+              except (UnicodeError, ValueError, AttributeError):
+                  pass
+              return known
+
+          def main():
+              revision, runid, root = job_context()
+              report("HOSTED_STOCK_PYTHON_READY", python="3.12.10", zlib="1.3.1")
+              io = root / ("portable-focus-652a565-v2-" + runid)
+              stage = root / ("portable-175-qa-" + runid)
+              kit = root / ("portable-175-kit-" + runid)
+              for p in (io, stage, kit):
+                  require(not os.path.lexists(p) and p.parent == root, "NO_SCOPE_REUSE")
+              helper = None
+              handed_to_lifecycle = False
+              try:
+                  io.mkdir(exist_ok=False)
+                  kit.mkdir(exist_ok=False)
+                  opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+                  require(fetch(opener, revision, PREFIX, FLAG, 256) == (EXACT_TARGET + chr(10)).encode(), "ONE_TIME_MARKER")
+                  packed, payload, size = manifest(opener, revision, PREFIX, "STAGED-SOURCE.json",
+                                                   CONTROL_MANIFEST, REQUIRED_SOURCE, 140_000)
+                  history_seal, history, past = manifest(opener, HISTORY_REVISION, HISTORY, "controller-sha256.json",
+                                                         OLD_MANIFEST, REQUIRED_OLD, 600_000)
+                  store(io, "STAGED-SOURCE.json", packed)
+                  for name, body in payload.items():
+                      store(io, name, body)
+                  store(kit, "controller-sha256.json", history_seal)
+                  for name, body in history.items():
+                      store(kit, name, body)
+                  report("RAW_CONTROL_AND_HISTORICAL_INPUTS_PINNED", current=len(payload)+2, preceding=len(history)+1,
+                         controlled_source_bytes=size, unchanged_historical_bytes=past)
+                  helper = runpy.run_path(str(io/"independent_receipts.py"))
+                  lifecycle = runpy.run_path(str(io/"stage_lifecycle.py"))
+                  empty = io / "empty.gitconfig"
+                  empty.touch(exist_ok=False)
+                  owned_profile = io / "profile"
+                  owned_profile.mkdir()
+                  e = os.environ
+                  keep = {"PATH","SystemRoot","SYSTEMROOT","WINDIR","SystemDrive","ComSpec","PATHEXT","OS",
+                          "TEMP","TMP","RUNNER_OS","RUNNER_ARCH","RUNNER_TEMP","RUNNER_ENVIRONMENT","RUNNER_TOOL_CACHE",
+                          "GITHUB_ACTIONS","GITHUB_REPOSITORY","GITHUB_REPOSITORY_ID","GITHUB_REF","GITHUB_SHA",
+                          "GITHUB_RUN_ID","GITHUB_RUN_ATTEMPT","GITHUB_EVENT_NAME"}
+                  child_env = {k: e[k] for k in keep if k in e}
+                  child_env.update(HOME=str(owned_profile), USERPROFILE=str(owned_profile),
+                                   APPDATA=str(owned_profile), LOCALAPPDATA=str(owned_profile),
+                                   GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(empty),
+                                   GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1", GIT_OPTIONAL_LOCKS="0")
+
+                  def materialize():
+                      rc, out = process([sys.executable, "-I", "-B", kit/"prepare-same-member.py", "--kit", kit, "--stage", stage],
+                                        child_env, io, 4500, 131072)
+                      if rc != 0:
+                          report("HISTORICAL_MATERIALIZATION_REFUSED", reason=fail_reason(out, "ORIGINAL_PUBLIC_INPUT_OR_MEMBER_GATE"))
+                          raise lifecycle["StageRefused"]("ORIGINAL_MATERIALIZATION")
+                      require(b"PINNED_WINDOWS_CANDIDATE_PREPARED members=9138" in out, "ORIGINAL_MEMBER_RECEIPT_MISSING")
+                      receipt_path = stage/"prepared.json"
+                      require(receipt_path.is_file() and receipt_path.stat().st_size < 4096, "ORIGINAL_MEMBER_RECEIPT_SIZE")
+                      receipt = json.loads(receipt_path.read_bytes())
+                      members = stage/"Fresh \u4fbf\u643a Portable"/"Codex"
+                      require(receipt["exact_source"] == lifecycle["ORIGINAL_SOURCE"] and
+                              receipt["exact_members"] == lifecycle["FILES"] and
+                              receipt["members_sha256"] == lifecycle["OLD_MAP"] and
+                              Path(receipt["package"]) == members and members.resolve(strict=True) == members,
+                              "ORIGINAL_MEMBER_RECEIPT_IDENTITY")
+                      fixture_bytes = (kit/"fixture-pins.json").read_bytes()
+                      require(sha(fixture_bytes) == "7398437dc39ebb57ac0f6d84e84b97f7fcfbb672c5e82490efbea6985a1fd967",
+                              "ORIGINAL_FIXTURE_MANIFEST")
+                      pinned = json.loads(fixture_bytes)["fixture_files"]
+                      old_tests = members/"tests"
+                      require(old_tests.resolve(strict=True)==old_tests and len(pinned)==21 and
+                              set(p.name for p in old_tests.iterdir())==set(pinned), "EXACT_FIXTURE_STAGE")
+                      for leaf,value in pinned.items():
+                          test=old_tests/leaf
+                          size=test.lstat()
+                          require(test.parent==old_tests and stat.S_ISREG(size.st_mode) and
+                                  not getattr(size,"st_file_attributes",0)&0x400 and 0<size.st_size<=196608,
+                                  "EXACT_FIXTURE_FILE_SCOPE")
+                          require(sha(test.read_bytes())==value["sha256"],"EXACT_FIXTURE_FILE_BYTES")
+                      hold=stage/"historical-fixtures-detached"
+                      require(not os.path.lexists(hold),"HISTORICAL_FIXTURE_SCOPE_REUSE")
+                      old_tests.rename(hold)
+                      return members
+
+                  owned=dict(stage=stage,kit=kit,io=io)
+                  handed_to_lifecycle = True
+                  def send(encoded):
+                      # Only the sealed in-process stage controller may emit these structured events.
+                      require(len(encoded)<4800 and chr(10) not in encoded,"PUBLIC_STAGE_EVENT_BOUND")
+                      print("PORTABLE_FOCUS_V2="+encoded,flush=True)
+                  return lifecycle['run_pipeline'](materialize=materialize,scratch=root,
+                             upstream_cleanup=lambda:helper['cleanup_receipt'](root,owned),emit=send,mode=lifecycle['NATIVE'])
+              finally:
+                  # If the payload never reached the stage lifecycle, clean up independent from the failure.
+                  # The same pinned helper is not available on a deliberately rejected source transport.
+                  # That state must never count as a successful diagnostic.
+                  if not handed_to_lifecycle:
+                      expected=(stage,kit,io)
+                      rows=[]
+                      for name, candidate_path in zip(("stage","kit","io"),expected):
+                          try:
+                              if not os.path.lexists(candidate_path):
+                                  rows.append({"role":name,"ok":True,"state":"ABSENT"})
+                                  continue
+                              mode=candidate_path.lstat()
+                              if candidate_path.parent!=root or not stat.S_ISDIR(mode.st_mode) or getattr(mode,"st_file_attributes",0)&0x400:
+                                  rows.append({"role":name,"ok":False,"reason":"OWNED_BOOTSTRAP_PATH_REFUSED"})
+                                  continue
+                              shutil.rmtree(candidate_path)
+                              rows.append({"role":name,"ok":not os.path.lexists(candidate_path),"state":"CLEANUP_ATTEMPTED"})
+                          except (OSError, ValueError, TypeError):
+                              rows.append({"role":name,"ok":False,"reason":"OWNED_BOOTSTRAP_CLEANUP_UNPROVED"})
+                      report("BOOTSTRAP_CLEANUP_NO_PRODUCT", roles=rows, product_acceptance=False)
+
+          if __name__ == "__main__":
+              try:
+                  raise SystemExit(main())
+              except (Refused, OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
+                  tag = str(exc) if isinstance(exc, Refused) else "NON_PRODUCT_BOOTSTRAP_REFUSAL"
+                  report("STOPPED_NO_ACCEPTANCE", reason=tag, release=False)
+                  raise SystemExit(1)
+          '@ | & $trusted -I -B -
+          exit $LASTEXITCODE
