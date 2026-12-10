@@ -1,0 +1,196 @@
+{
+  "adb": "OWNER_LATER_NOT_RUN",
+  "archive_role_pins": {
+    "b01/chrome.exe": {
+      "bytes": 4669952,
+      "pe_machine": "8664",
+      "sha256": "bd953b9f1a09345577cfd4039ede666ad5a2c47d86e5a5bf8ce6c3eb108bf1d9"
+    },
+    "codex-code-mode-host.exe": {
+      "bytes": 67964720,
+      "pe_machine": "8664",
+      "sha256": "ce5210d322b749d8482311851d54a89972332b2635126f1e54ec88fb905f60aa"
+    },
+    "codex.exe": {
+      "bytes": 378520880,
+      "pe_machine": "8664",
+      "sha256": "69d0b85808aac67e80670ac1ef90f608957f8fb0460ecbb3c88c16d100c39403"
+    },
+    "env.ps1": {
+      "bytes": 28490,
+      "sha256": "d1c01afe2858362513f43476928a1f54d628ca5387a2011a9c86ad4d7220a7b1"
+    },
+    "run-codex.ps1": {
+      "bytes": 225110,
+      "sha256": "e5f1ed96c3755bbe3b7e727f5cc3e2c8475d6fd5ae54bd6e47d9f04352c50ef1"
+    },
+    "tool/android/platform-tools/make_f2fs.exe": {
+      "bytes": 473752,
+      "pe_machine": "014c",
+      "sha256": "a1d8e18474636972e4ebaf2617ac17c880e76642fad7fa3e51ae5cd3c1fe5d17"
+    },
+    "tool/android/platform-tools/make_f2fs_casefold.exe": {
+      "bytes": 473752,
+      "pe_machine": "014c",
+      "sha256": "9ac076516c2a1f620df24e148660becf3e7d4102b46ddda66970d35c59db2962"
+    },
+    "tool/automation/start-browser.ps1": {
+      "bytes": 7047,
+      "sha256": "adb8dd664330c9f37402ce8a19c573ceb3dd9037f16f2d041767b90f8e9f9736"
+    },
+    "tool/bin/pip.cmd": {
+      "bytes": 4181,
+      "sha256": "73b6e6e92fe4734a68d3a9fcb898bb95b75b2aad0ef16cd6475bea2b51980117"
+    },
+    "tool/bin/portable-python-cli.py": {
+      "bytes": 10442,
+      "sha256": "f1f127b571d5f7b34ea02cf69e765baccf2828851202d091b2a195539198825c"
+    },
+    "tool/node/node.exe": {
+      "bytes": 99791176,
+      "pe_machine": "8664",
+      "sha256": "14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623"
+    },
+    "tool/python/python.exe": {
+      "bytes": 106208,
+      "pe_machine": "8664",
+      "sha256": "d718435b892db4ad5b547d12fec61be7baa7faf7a58d857ea58053be24c7a000"
+    },
+    "\u542f\u52a8Codex.bat": {
+      "bytes": 11303,
+      "sha256": "6bcfb331a5cd55fff9f83bdfb25f5fbb2e0eb452e2ab81f008b5a338747a0ac4"
+    }
+  },
+  "archive_sha256": "294ab9f84205d0b11f7848a444d2c904998a7b7861a60d52501efa071c19551b",
+  "base_zip_sha256": "652a565fd3f4d32d397346e4c71bb5b121ac950f022491b7fb063150c70631cb",
+  "baseline_existing_control_head": "1385b4c474339210a62b5e3936625dcda72705f6",
+  "baseline_existing_control_repo": "rileyaaa/Portable",
+  "historical_controller_sha256": "3beb5ef6ce052a0eb4ffa601254314fb0209016cd6267ee916b6e73aaab55d0e",
+  "historical_members_head": "3cbd15bec558a8434243d4c96e4a469d75d181e9",
+  "map_sha256": "a9c1c3616d00aa2f37f8ede588b6bda006b27995682ff71578018940e285450c",
+  "members": 9138,
+  "native_probe_plan": {
+    "F2FS_CASEFOLD": {
+      "argv": [
+        "-V"
+      ],
+      "capture_bytes_max": 16384,
+      "device_io_requested": false,
+      "exit": 0,
+      "machine": "i386_on_verified_x64_WOW64",
+      "role": "tool/android/platform-tools/make_f2fs_casefold.exe",
+      "seconds": 12,
+      "stderr_bytes": 0,
+      "stdout": "mkfs.f2fs 1.16.0 (2023-04-11)"
+    },
+    "F2FS_NORMAL": {
+      "argv": [
+        "-V"
+      ],
+      "capture_bytes_max": 16384,
+      "device_io_requested": false,
+      "exit": 0,
+      "machine": "i386_on_verified_x64_WOW64",
+      "role": "tool/android/platform-tools/make_f2fs.exe",
+      "seconds": 12,
+      "stderr_bytes": 0,
+      "stdout": "mkfs.f2fs 1.16.0 (2023-04-11)"
+    },
+    "HOST_BROWSER": {
+      "direct_mcp_is_not_proof": true,
+      "network": "fixture loopback only",
+      "requires": [
+        "actual_bat",
+        "strict_synthetic_code_mode_exec",
+        "actual_nonce_page_hit",
+        "actual_nonce_tool_return",
+        "package_image_digest_and_process_creation_time_cli_host_node_chromium",
+        "package_browser_profile",
+        "mcp_config_preserved",
+        "owned_processes_exited"
+      ],
+      "role": "\u542f\u52a8Codex.bat"
+    },
+    "OWNED_CLEANUP": {
+      "failure": "CLEANUP_UNPROVED_NEVER_PASS",
+      "requires": [
+        "all_children_quiesced",
+        "same_nonce_root_identity_and_handle_census",
+        "independent_app_work_root_absence",
+        "independent_assembler_root_absence",
+        "independent_materializer_root_absence",
+        "no_external_delete"
+      ],
+      "role": "owned_stage_only"
+    },
+    "OWNED_PREFLIGHT": {
+      "failure": "NO_CANDIDATE_MATERIALIZATION_OR_EXECUTION",
+      "requires": [
+        "exact_stock_python_3_12_10_amd64",
+        "actual_windows_reparse_and_file_id",
+        "readonly_real_git_pack",
+        "sharing_denial_and_voluntary_release",
+        "hardlink_preserved",
+        "same_name_replacement_preserved",
+        "actual_child_mkdir",
+        "outer_root_absent"
+      ],
+      "role": "native_before_materialization"
+    },
+    "PIP": {
+      "direct_python_is_not_proof": true,
+      "network": "no index offline",
+      "requires": [
+        "actual_cmd_and_packaged_python_per_lifetime",
+        "package_offline_wheel_target_and_report",
+        "ambient_external_options_and_fake_host_state_inert",
+        "explicit_outside_target_and_report_refused",
+        "outside_link_and_decoys_unchanged",
+        "package_processes_exited"
+      ],
+      "role": "tool/bin/pip.cmd"
+    }
+  },
+  "native_probes": "NOT_RUN",
+  "not_native_completed": [
+    "runner fused through historical baseline reproduction and native cleanup",
+    "actual Windows pip.cmd execution fixture integration",
+    "live per-process identity sampling in strict Host fixture",
+    "complete app-owned file registry trace plus loss attribution",
+    "eligible PDF app-local CRT and real rendering"
+  ],
+  "pdf_app_local_crt": "UNVERIFIED",
+  "purpose": "functional_only_unarmed",
+  "qa_source_pins": {
+    "portable-f2fs-exact-local/scoped_f2fs_probe.py": "4c915c4b07d92d125f30658fec031866219160478beab1cf34ccdce5e517f3b1",
+    "portable-owned-cleanup-calibration/batch_gate.py": "c92fca0ccb0827153ec995be19ab170d6318b974a81339e4de229da92695c602",
+    "portable-owned-cleanup-calibration/calibration.py": "a02ea1f556aed756a110577173a10e71755e68f97e023355075efe7e0c16745a",
+    "portable-owned-cleanup-qa/owned_tree.py": "f58615d3344652e0aa0f275b219be5c9fb156e04af60c0b10f8f3afe4e913493",
+    "portable-owned-cleanup-qa/windows_handle_tree.py": "28f3f3c41e24c8b10c087aa38885dc1b795d8912c6bab167aa15444f0fcf6788",
+    "portable-owned-cleanup-source-transport/rebuild_toy_pack.py": "73526486cd77abc50fef1ad8dd2586e2c3203bd7149c9a22ba2842d058e81ff2",
+    "portable-recovery-fd88/source/tests/check_browser_mcp_stdio.py": "27014f63f574bc2fd2108862970e724cb838a6d95215119ee2bbef80f0f7e2dc",
+    "portable-recovery-fd88/source/tests/check_codex_browser_mcp.py": "d16c470517a3778b2d9f77638d5283de0a7f9b9b3abbdf5f6eab61cf3499ff7b",
+    "portable-successor-native-runner/focused_revalidation.py": "2edae95226b8a8897ce7de804c9a405a0282074ef5f21908d3dc42d1f64d92f9",
+    "portable-unified-gate-scratch/browser_host_contract.py": "bd1ac5dda0762b5f46b6d19a0fec143be98f6f86cd2b520a5ecc4f4694e452e3"
+  },
+  "release_eligible": false,
+  "scoped_environment": {
+    "github_job_permissions": "empty",
+    "release": false,
+    "secrets": false,
+    "upload": false
+  },
+  "scratch_children": [
+    "runner_stage_materializer",
+    "runner_regenerated_652a_zip",
+    "runner_assembly_294ab_zip",
+    "runner_verified_extracted_candidate",
+    "runner_owned_probe_state"
+  ],
+  "stdlib_host_require": [
+    "stock Windows x64 CPython 3.12.10",
+    "zlib 1.3.1 compile/runtime",
+    "no installs"
+  ],
+  "write_isolation": "UNVERIFIED"
+}
