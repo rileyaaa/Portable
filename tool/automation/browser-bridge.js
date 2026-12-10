@@ -3,6 +3,7 @@
 // Thin policy transport around Microsoft's pinned MCP API. No browser is
 // launched until an explicitly allowed tool call reaches the upstream server.
 const fs = require('node:fs');
+const {createHash} = require('node:crypto');
 const path = require('node:path');
 
 const allowedTools = new Set([
@@ -124,11 +125,43 @@ function createMcpOutputDirectory(workspace) {
 
 const browserStateDirectories = ['profile', 'cache', 'crashes', 'downloads', 'runtime'];
 
+// The default package browser must be the pinned payload, not simply an
+// existing file. In particular a Git LFS pointer occupies the correct path.
+function assertDefaultBrowserExecutable(root, executable) {
+  const pinnedPath = path.resolve(root, 'b01', 'chrome.exe');
+  if (path.relative(pinnedPath, executable) !== '') return; // Explicit custom CfT route, not the default pin.
+  const manifestPath = checkedPath(root, path.join(root, 'tool', 'automation', 'browser-manifest.json'));
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const pin = manifest.files?.['b01/chrome.exe'];
+  const wrong = () => new Error('Pinned Chromium executable is missing, incomplete, or has changed; restore it from a verified package.');
+  if (manifest.schemaVersion !== 2 || manifest.payloadDirectory !== 'b01' ||
+      !Number.isSafeInteger(pin?.size) || pin.size <= 0 || typeof pin.sha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(pin.sha256)) throw wrong();
+  const fd = fs.openSync(executable, 'r');
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size !== pin.size) throw wrong();
+    const hash = createHash('sha256');
+    const buffer = Buffer.alloc(65536);
+    let left = pin.size;
+    while (left > 0) {
+      const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, left), null);
+      if (!count) throw wrong();
+      left -= count;
+      hash.update(buffer.subarray(0, count));
+    }
+    if (fs.readSync(fd, buffer, 0, 1, null) !== 0 || hash.digest('hex') !== pin.sha256) throw wrong();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // A stdio service can sit idle before its first tool call, or reopen Chromium
 // after browser_close. Validate the current trees at each actual launch, not
 // just during service initialization. The PowerShell checks remain unchanged.
 function checkBrowserTrees(root, executable) {
   executable = checkedPath(root, executable);
+  assertDefaultBrowserExecutable(root, executable);
   checkTree(root, path.dirname(executable));
   const state = checkedPath(root, path.join(root, 'cache', 'browser'), {directory: true});
   for (const name of browserStateDirectories)
@@ -138,6 +171,7 @@ function checkBrowserTrees(root, executable) {
 
 function browserConfiguration(root, executable, headed, environment = process.env) {
   executable = checkedPath(root, executable);
+  assertDefaultBrowserExecutable(root, executable);
   const state = checkedPath(root, path.join(root, 'cache', 'browser'), {directory: true});
   const directories = {};
   for (const name of browserStateDirectories)

@@ -48,9 +48,10 @@ $Workspace = Assert-AutomationPath -Root $workRoot -Path $Workspace -Directory -
 if ($Workspace -eq $workRoot) { throw 'Select a task subdirectory inside work.' }
 if ($manifest.schemaVersion -ne 2 -or $manifest.browser.payloadDirectory -cne 'b01' -or
     $manifest.browser.executable -cne 'b01/chrome.exe') { throw 'Unexpected pinned browser layout.' }
-if (-not $ExecutablePath) { $ExecutablePath = Join-Path $root $manifest.browser.executable }
+$pinnedExecutable = Assert-AutomationPath -Root $root -Path (Join-Path $root $manifest.browser.executable) -MayNotExist
+if (-not $ExecutablePath) { $ExecutablePath = $pinnedExecutable }
 elseif (-not [IO.Path]::IsPathRooted($ExecutablePath)) { $ExecutablePath = Join-Path $root $ExecutablePath }
-[void](Assert-AutomationPath -Root $root -Path $ExecutablePath -MayNotExist)
+$ExecutablePath = Assert-AutomationPath -Root $root -Path $ExecutablePath -MayNotExist
 $node = Assert-AutomationPath -Root $root -Path (Join-Path $root 'tool\node\node.exe')
 $bridge = Assert-AutomationPath -Root $root -Path (Join-Path $PSScriptRoot 'browser-bridge.js')
 if ($TaskScript) {
@@ -62,11 +63,41 @@ if ($TaskScript) {
 [void](Assert-AutomationPath -Root $root -Path (Join-Path $PSScriptRoot 'playwright\node_modules\playwright-core\lib\coreBundle.js'))
 [void](Assert-AutomationPath -Root $root -Path (Join-Path $PSScriptRoot 'playwright\node_modules\playwright-core\lib\utilsBundle.js'))
 [void](Assert-AutomationPath -Root $root -Path (Join-Path $PSScriptRoot 'playwright\node_modules\playwright\index.js'))
+function Get-AutomationBrowserExecutableIdentity {
+    param([string]$Path, [string]$PinnedPath, [string]$InventoryPath)
+    if (-not [IO.File]::Exists($Path)) { return 'missing' }
+    if (-not [string]::Equals($Path, $PinnedPath, [StringComparison]::OrdinalIgnoreCase)) { return 'custom-unverified' }
+    $inventory = Get-Content -LiteralPath $InventoryPath -Raw | ConvertFrom-Json
+    $pin = $inventory.files.'b01/chrome.exe'
+    if ($inventory.schemaVersion -ne 2 -or $inventory.payloadDirectory -cne 'b01' -or
+        $null -eq $pin -or -not ($pin.size -is [int] -or $pin.size -is [long]) -or $pin.size -le 0 -or
+        $pin.sha256 -cnotmatch '^[a-f0-9]{64}$') { return 'invalid-inventory' }
+    $stream = [IO.File]::OpenRead($Path)
+    $hash = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        if ($stream.Length -ne $pin.size) { return 'pinned-mismatch' }
+        $digest = ([BitConverter]::ToString($hash.ComputeHash($stream))).Replace('-', '').ToLowerInvariant()
+        if ($digest -cne $pin.sha256) { return 'pinned-mismatch' }
+        return 'pinned-executable-verified'
+    } finally {
+        $hash.Dispose()
+        $stream.Dispose()
+    }
+}
 if ($Check) {
+    $inventoryPath = Join-Path $PSScriptRoot 'browser-manifest.json'
+    # An explicit custom browser is not checked against or dependent on the default manifest.
+    if ([IO.File]::Exists($ExecutablePath) -and
+        [string]::Equals($ExecutablePath, $pinnedExecutable, [StringComparison]::OrdinalIgnoreCase)) {
+        $inventoryPath = Assert-AutomationPath -Root $root -Path $inventoryPath
+    }
+    $identity = Get-AutomationBrowserExecutableIdentity -Path $ExecutablePath -PinnedPath $pinnedExecutable -InventoryPath $inventoryPath
     [PSCustomObject]@{
         PackageRoot = $root; Workspace = $Workspace
         MCPVersion = $manifest.playwrightMcp; BrowserVersion = $manifest.browser.version
         BrowserExecutable = $ExecutablePath; BrowserPresent = [IO.File]::Exists($ExecutablePath)
+        BrowserVersionSource = 'configured browser pin, not an observed running version'
+        BrowserExecutableIdentity = $identity
         BrowserDataDirectory = Join-Path (Join-Path $root 'cache') 'browser'
         PersistentProfile = $true; Cleanup = 'Run the package cache cleaner after closing browser tasks'
         AutomaticStart = $false; Mode = $(if ($TaskScript) { 'task-script' } else { 'stdio-mcp' }); Headed = [bool]$Headed

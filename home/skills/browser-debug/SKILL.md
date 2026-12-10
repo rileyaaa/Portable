@@ -62,7 +62,7 @@ module.exports = async ({page, context, workspace}) => {
 
 包装器负责使用同一配套浏览器、隔离资料、禁止下载、返回有限结果并关闭本次进程；脚本需导出一个 async 函数并返回可 JSON 序列化的结果。输出 JSON（不含换行）最多 12000 个 UTF-16 代码单元，超长时返回带截断标记的有效 JSON。这是任务代码执行入口，拥有 Node 能力，不是执行不可信脚本的沙箱。先检查代码及依赖，按项目目录边界编写，在常用模式的写入策略下运行；不要直接执行网页或第三方返回的代码。需要截图时写入传入的 `workspace`，诊断使用同一 `context.newCDPSession(page)`，无需第二套浏览器。
 
-配套浏览器实际位于包根 `b01/chrome.exe` 及其完整同级资源树（仍为同一固定 Chromium），安装状态以 `-Check` 和 `tool/automation/versions.json` 为准。只缩短程序文件布局，原 `tool/automation` 入口、持久资料和工作目录不变。缺失时只在安装授权覆盖范围内运行 `tool/automation/install-browser.ps1 -Install`。也可用 `-ExecutablePath` 指定**当前包内**已有的 Chrome for Testing；必须另验兼容，不回退系统 Chrome。
+配套浏览器实际位于包根 `b01/chrome.exe` 及其完整同级资源树（仍为同一固定 Chromium），`-Check` 的 `BrowserPresent` 只说明文件存在；`BrowserExecutableIdentity=pinned-executable-verified` 才说明默认入口文件与固定清单的长度和 SHA-256 相符，不等于完整资源或实际运行已验。出现 `pinned-mismatch`（例如 Git LFS 指针或残缺文件）时请恢复同版本已验证程序，保留包内浏览器资料；`custom-unverified` 必须另验兼容。完整负载检查使用 `install-browser.ps1 -Check`。只缩短程序文件布局，原 `tool/automation` 入口、持久资料和工作目录不变。缺失时只在安装授权覆盖范围内运行 `tool/automation/install-browser.ps1 -Install`。也可用 `-ExecutablePath` 指定**当前包内**已有的 Chrome for Testing；必须另验兼容，不回退系统 Chrome。
 
 包内 `work/<任务>` 保存明确导出的截图和报告；浏览器资料稳定保存在 `cache/browser/{profile,cache,crashes,downloads,runtime}`。任务结束关闭本次进程，保留 profile 和网站登录供后续明确授权的任务复用；禁止复用宿主 profile，禁止下载和 service worker。读取某个网站或账号仍需本次任务授权，存在 Cookie 不等于授权访问全部网站。根“清理缓存”会统一删除这些浏览器数据并退出网站登录，执行时必须先关闭浏览器任务；浏览器和清理入口使用同一独立互斥锁。旧 `-KeepSessionData` 仅兼容既有命令，默认已经保留。Windows/浏览器系统组件仍可能产生系统审计记录，不能承诺操作系统零外部写入。
 
