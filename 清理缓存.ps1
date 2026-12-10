@@ -1,6 +1,6 @@
 ﻿# ============================================================
 # [codex-clean-cache] Codex Portable - 缓存 / 运行残留清理脚本
-# 新交互：先询问是否完整清理；选择 N 后逐项询问 Skills/work/Plugins。
+# 默认只清可重建缓存；额外状态必须明确传入 Clean 开关。
 # 参数：-CleanSkills -CleanWork -CleanPlugins -CleanAll -Preserve* -WhatIf -Yes
 # ============================================================
 param(
@@ -44,27 +44,33 @@ foreach ($g in @('codex.exe', 'run-codex.ps1', 'env.ps1')) {
     }
 }
 
-function Resolve-FullPath([string]$Path) { return [System.IO.Path]::GetFullPath($Path).TrimEnd('\') }
+function Resolve-FullPath([string]$Path) {
+    return [IO.Path]::GetFullPath($Path).TrimEnd([IO.Path]::DirectorySeparatorChar)
+}
 function Test-IsUnderDirectory {
     param([string]$Path, [string]$Directory, [switch]$FailOnInspectionError)
     try {
         if ([string]::IsNullOrWhiteSpace($Path) -or [string]::IsNullOrWhiteSpace($Directory)) { return $false }
         $fullPath = Resolve-FullPath $Path
         $baseDir = Resolve-FullPath $Directory
-        if (-not (Test-Path -LiteralPath $baseDir -ErrorAction Stop)) { return $false }
-        $baseItem = Get-Item -LiteralPath $baseDir -Force -ErrorAction Stop
-        if (($baseItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
-
-        if ($fullPath.Equals($baseDir, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
-        if (-not $fullPath.StartsWith($baseDir + '\', [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
-        $relative = $fullPath.Substring(($baseDir + '\').Length)
+        $sep = [IO.Path]::DirectorySeparatorChar
+        $prefix = $baseDir + $sep
+        if (-not $fullPath.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or
+            $fullPath.Length -le $prefix.Length) { return $false }
+        $baseAttributes = [IO.File]::GetAttributes($baseDir)
+        if (($baseAttributes -band [IO.FileAttributes]::Directory) -eq 0 -or
+            ($baseAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
         $current = $baseDir
-        foreach ($segment in @($relative -split '\\')) {
-            if ([string]::IsNullOrWhiteSpace($segment)) { continue }
+        foreach ($segment in $fullPath.Substring($prefix.Length).Split($sep)) {
+            if ([string]::IsNullOrWhiteSpace($segment)) { return $false }
             $current = Join-Path $current $segment
-            if (Test-Path -LiteralPath $current -ErrorAction Stop) {
-                $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
-                if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+            try {
+                if (([IO.File]::GetAttributes($current) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+            } catch [IO.FileNotFoundException] {
+                # A missing candidate need not exist to be classified as lexical/package-local.
+                return $true
+            } catch [IO.DirectoryNotFoundException] {
+                return $true
             }
         }
         return $true
@@ -148,27 +154,12 @@ function Read-YesNo([string]$Prompt, [string]$Default = 'N') {
     }
 }
 
-$BoundPreserve = $PSBoundParameters.ContainsKey('PreserveSkills') -or $PSBoundParameters.ContainsKey('PreserveWork') -or $PSBoundParameters.ContainsKey('PreservePlugins')
-$BoundClean = $PSBoundParameters.ContainsKey('CleanSkills') -or $PSBoundParameters.ContainsKey('CleanWork') -or $PSBoundParameters.ContainsKey('CleanPlugins') -or $PSBoundParameters.ContainsKey('CleanAll')
-
-# 默认保留用户资产。Preserve 开关只能缩小显式 Clean 请求的范围。
-# -PreserveX:$false 也不是清理授权；交互确认转换为同一组 Clean 开关。
-$keepSkills = [bool]$PreserveSkills
-$keepWork = [bool]$PreserveWork
-$keepPlugins = [bool]$PreservePlugins
-if (-not $BoundPreserve -and -not $BoundClean -and -not $Yes -and -not $WhatIf) {
-    Write-Host ""
-    Write-Host "Codex 便携包缓存清理" -ForegroundColor Cyan
-    $CleanAll = Read-YesNo "是否清理全部缓存（包括 Skills、work、Plugins）？" 'N'
-    if (-not $CleanAll) {
-        $CleanSkills = Read-YesNo "是否清理 Skills？" 'N'
-        $CleanWork = Read-YesNo "是否清理 work？" 'N'
-        $CleanPlugins = Read-YesNo "是否清理 Plugins？" 'N'
-    }
-}
-$PreserveSkills = $keepSkills -or -not ($CleanAll -or $CleanSkills)
-$PreserveWork = $keepWork -or -not ($CleanAll -or $CleanWork)
-$PreservePlugins = $keepPlugins -or -not ($CleanAll -or $CleanPlugins)
+# 默认和交互双击都只选可重建缓存，不把普通确认变成状态重置。
+# Preserve 开关仍能缩小同一范围的显式 Clean 请求。
+$FullReset = [bool]$CleanAll
+$PreserveSkills = [bool]$PreserveSkills -or -not ($FullReset -or $CleanSkills)
+$PreserveWork = [bool]$PreserveWork -or -not ($FullReset -or $CleanWork)
+$PreservePlugins = [bool]$PreservePlugins -or -not ($FullReset -or $CleanPlugins)
 
 $PortableHome = Join-Path $Root 'home-runtime'
 $PortableAppData = Join-Path $Root 'appdata'
@@ -531,30 +522,183 @@ function Remove-PortableItem($item) {
     return (-not (Test-Path -LiteralPath $path))
 }
 
-$RuntimeDirs = @('home','home-runtime','sqlite','appdata','localappdata','programdata','tmp','work','logs','cache','Microsoft')
+# Scope names and file shapes are based on this package's pip CacheControl,
+# npm cacache v5/v2 and 3.14 bytecode prefix. Unknown contents are not cache.
+function Get-PortableCleanupTargets {
+    param([bool]$FullReset,[bool]$KeepSkills,[bool]$KeepWork,[bool]$KeepPlugins)
+    if ($FullReset) {
+        foreach ($relative in @('home','home-runtime','sqlite','appdata','localappdata','programdata','tmp','work','logs','cache','Microsoft')) {
+            [pscustomobject]@{Relative=$relative; Kind='legacy-reset'}
+        }
+        return
+    }
+    foreach ($target in @(
+        @('cache\pycache','pyc'),
+        @('cache\pip\http-v2','pip-http'),
+        @('cache\npm\_cacache\index-v5','npm-index'),
+        @('cache\npm\_cacache\content-v2\sha512','npm-content')
+    )) {
+        [pscustomobject]@{Relative=$target[0]; Kind=$target[1]}
+    }
+    if (-not $KeepSkills) { [pscustomobject]@{Relative='home\skills'; Kind='explicit'} }
+    if (-not $KeepWork) { [pscustomobject]@{Relative='work'; Kind='explicit'} }
+    if (-not $KeepPlugins) {
+        [pscustomobject]@{Relative='home\plugins'; Kind='explicit'}
+        [pscustomobject]@{Relative='home\.agents\plugins'; Kind='explicit'}
+    }
+}
+
+function Test-RebuildableCacheLeaf($Item,[string]$Directory,[string]$Kind) {
+    if ($Item.PSIsContainer -or ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        ($Item.PSObject.Properties['LinkType'] -and $Item.LinkType) -or
+        ([string]$Item.Mode).Contains('l') -or
+        ($Item.Attributes -band [IO.FileAttributes]::ReadOnly) -ne 0) { return $false }
+    if (-not (Test-IsUnderDirectory -Path $Item.FullName -Directory $Directory -FailOnInspectionError)) { return $false }
+    if (-not (Test-IsUnderDirectory -Path $Item.FullName -Directory $Root -FailOnInspectionError)) { return $false }
+    if (Test-IsProtectedPath $Item.FullName) { return $false }
+    $relative = (Resolve-FullPath $Item.FullName).Substring((Resolve-FullPath $Directory).Length + 1).Replace('\','/')
+    switch ($Kind) {
+        'pyc' { return $Item.Name -cmatch '^.+\.cpython-314(?:\.opt-[12])?\.pyc$' }
+        'pip-http' {
+            if ($relative -cnotmatch '^([a-f0-9])/([a-f0-9])/([a-f0-9])/([a-f0-9])/([a-f0-9])/([a-f0-9]{56})(?:\.body)?$') { return $false }
+            return $Matches[6].StartsWith(($Matches[1]+$Matches[2]+$Matches[3]+$Matches[4]+$Matches[5]),[StringComparison]::Ordinal)
+        }
+        'npm-index' {
+            if ($relative -cnotmatch '^[a-f0-9]{2}/[a-f0-9]{2}/[a-f0-9]{60}$') { return $false }
+            return $true
+        }
+        'npm-content' {
+            if ($relative -cnotmatch '^[a-f0-9]{2}/[a-f0-9]{2}/[a-f0-9]{124}$') { return $false }
+            return $true
+        }
+        default { return $false }
+    }
+}
+
+function Get-RebuildableCacheItems([string]$Directory,[string]$Kind) {
+    $snapshot = Get-SafeTreeSnapshot $Directory
+    if (-not $snapshot.Safe) {
+        if ($snapshot.Reason -like 'enumeration:*') { throw 'Unable to enumerate rebuildable cache.' }
+        $reason = switch -Regex ([string]$snapshot.Reason) {
+            '\Aprotected:' { '目录含受保护项目'; break }
+            '\A(?:root-reparse|reparse|outside)(?::|\z)' { '路径或链接检查未通过'; break }
+            default { '无法确认目录安全' }
+        }
+        Write-Host ("[跳过] 无法安全扫描缓存：{0}（{1}）" -f (Format-CleanupRelativePath $Directory),$reason) -ForegroundColor Yellow
+        return
+    }
+    foreach ($file in @($snapshot.Files)) {
+        if (Test-RebuildableCacheLeaf $file $Directory $Kind) { $file }
+    }
+}
+
+function Get-FrozenExplicitNodes([string]$Directory) {
+    foreach ($item in @(Get-RemovableItems $Directory)) {
+        if (-not $item.PSIsContainer) { $item; continue }
+        $snapshot = Get-SafeTreeSnapshot $item.FullName
+        if (-not $snapshot.Safe) { throw 'Cannot freeze this explicit cleanup selection.' }
+        $snapshot.Files
+        $snapshot.Directories | Sort-Object { $_.FullName.Length } -Descending
+    }
+}
+
+function Test-PlannableCleanupNode($Item,[string]$Directory,[string]$Kind) {
+    if (-not (Test-IsUnderDirectory -Path $Item.FullName -Directory $Root -FailOnInspectionError) -or
+        -not (Test-IsUnderDirectory -Path $Item.FullName -Directory $Directory -FailOnInspectionError) -or
+        (Test-IsProtectedPath $Item.FullName)) { return $false }
+    if ($Kind -ne 'explicit') { return (Test-RebuildableCacheLeaf $Item $Directory $Kind) }
+    return (($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
+        -not ($Item.PSObject.Properties['LinkType'] -and $Item.LinkType) -and
+        -not ([string]$Item.Mode).Contains('l') -and
+        ($Item.Attributes -band [IO.FileAttributes]::ReadOnly) -eq 0)
+}
+
+function Get-FrozenCleanupEntry($Item,[string]$Directory,[string]$Kind) {
+    if (-not (Test-IsUnderDirectory -Path $Item.FullName -Directory $Root -FailOnInspectionError)) { throw 'Unsafe planned path.' }
+    $current = Get-Item -LiteralPath $Item.FullName -Force -ErrorAction Stop
+    if (-not (Test-PlannableCleanupNode $current $Directory $Kind)) { throw 'Unsafe item in exact cleanup selection.' }
+    $size = if ($current.PSIsContainer) { 0L } else { [long]$current.Length }
+    $stamp = [long]$current.LastWriteTimeUtc.Ticks
+    $sha = if ($current.PSIsContainer) { '' } else { (Get-FileHash -LiteralPath $current.FullName -Algorithm SHA256).Hash }
+    $current.Refresh()
+    if (-not $current.Exists -or [long]$current.LastWriteTimeUtc.Ticks -ne $stamp -or
+        (-not $current.PSIsContainer -and [long]$current.Length -ne $size)) { throw 'Changed during cleanup planning.' }
+    [pscustomobject]@{FullName=$current.FullName; IsDirectory=[bool]$current.PSIsContainer;
+        PortablePlannedSize=$size; MtimeUtc=$stamp; SHA256=$sha}
+}
+
+function Test-FrozenCleanupEntry($Entry,[string]$Directory,[string]$Kind,[switch]$ForRemoval) {
+    if (-not (Test-IsUnderDirectory -Path $Entry.FullName -Directory $Root -FailOnInspectionError)) { return $false }
+    $current = Get-Item -LiteralPath $Entry.FullName -Force -ErrorAction Stop
+    if (-not (Test-PlannableCleanupNode $current $Directory $Kind) -or
+        [bool]$current.PSIsContainer -ne $Entry.IsDirectory) { return $false }
+    if ($Entry.IsDirectory) {
+        # A previously removed listed child can legitimately change directory mtime.
+        return ($ForRemoval.IsPresent -or [long]$current.LastWriteTimeUtc.Ticks -eq $Entry.MtimeUtc)
+    }
+    if ([long]$current.Length -ne $Entry.PortablePlannedSize -or
+        [long]$current.LastWriteTimeUtc.Ticks -ne $Entry.MtimeUtc) { return $false }
+    if (-not $ForRemoval) { return $true }
+    $digest = (Get-FileHash -LiteralPath $current.FullName -Algorithm SHA256).Hash
+    $current.Refresh()
+    return ($current.Exists -and [long]$current.Length -eq $Entry.PortablePlannedSize -and
+        [long]$current.LastWriteTimeUtc.Ticks -eq $Entry.MtimeUtc -and $digest -ceq $Entry.SHA256 -and
+        (Test-PlannableCleanupNode $current $Directory $Kind))
+}
+
+function Remove-FrozenCleanupEntry($Entry,[string]$Directory,[string]$Kind) {
+    if (-not (Test-FrozenCleanupEntry $Entry $Directory $Kind -ForRemoval)) { return $false }
+    if ($Entry.IsDirectory) {
+        # Never follow or recursively consume children that arrived after the preview.
+        [IO.Directory]::Delete($Entry.FullName, $false)
+    } else {
+        [IO.File]::Delete($Entry.FullName)
+    }
+    return (-not (Test-Path -LiteralPath $Entry.FullName))
+}
+
+function Format-CleanupRelativePath([string]$Path) {
+    $relative = (Resolve-FullPath $Path).Substring((Resolve-FullPath $Root).Length + 1)
+    # Quote the relative path; no absolute paths, hash values or file contents.
+    $quoted = ConvertTo-Json -InputObject $relative -Compress
+    return [regex]::Replace($quoted, '[\p{Cc}\p{Cf}]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+}
+
+$targets = @(Get-PortableCleanupTargets -FullReset:$FullReset -KeepSkills:$PreserveSkills -KeepWork:$PreserveWork -KeepPlugins:$PreservePlugins)
 Write-Host ""
 Write-Host "Codex 便携包 - 缓存 / 运行残留清理" -ForegroundColor Cyan
-Write-Host "包目录：$Root"
+Write-Host '以下路径均相对于当前便携包。'
 Write-Host "本次清理范围："
 Write-Host ("  Skills  ：" + $(if ($PreserveSkills) {'保留'} else {'清理'}))
 Write-Host ("  work    ：" + $(if ($PreserveWork) {'保留'} else {'清理'}))
 Write-Host ("  Plugins ：" + $(if ($PreservePlugins) {'保留'} else {'清理'}))
-Write-Host "  运行缓存：清理"
-Write-Host "  浏览器数据：清理 cache\browser（包括 Cookies、网站登录状态和浏览器缓存）"
+if ($FullReset) {
+    Write-Host '  显式完整重置：清理本地对话、历史、工具资料及浏览器 Cookies / 网站登录；保留受保护认证/规则。' -ForegroundColor Red
+} else {
+    Write-Host '  仅清已识别的可重建缓存；保留本地对话、认证、配置、浏览器 Cookies / 网站登录和未明确选择的用户资料。'
+}
 if (-not $PreserveWork) { Write-Host "注意：本次会清理 work 工作区中的项目文件。" -ForegroundColor Red }
 
 $plan=@(); $grand=0L
 try {
 # 仅枚举已定义的运行期目录；包根的用户工作簿等文件不进入清理计划。
-foreach ($d in $RuntimeDirs) {
-    $p=Join-Path $Root $d
-    if (-not (Test-Path -LiteralPath $p -ErrorAction Stop)) { continue }
+foreach ($target in $targets) {
+    $p = Join-Path $Root $target.Relative
     Assert-PackagePath $p
+    if (-not (Test-Path -LiteralPath $p -PathType Container -ErrorAction Stop)) { continue }
     if (Test-IsProtectedPath $p) { continue }
-    $items=@(Get-RemovableItems $p)
+    if ($FullReset) {
+        $items = @(Get-RemovableItems $p)
+        foreach ($it in $items) { $it | Add-Member PortablePlannedSize ([long](Get-ItemSize $it)) -Force }
+    } else {
+        $nodes = @(if ($target.Kind -eq 'explicit') { Get-FrozenExplicitNodes $p } else { Get-RebuildableCacheItems $p $target.Kind })
+        $items = @(foreach ($node in $nodes) { Get-FrozenCleanupEntry $node $p $target.Kind })
+    }
     if ($items.Count -eq 0) { continue }
-    $size=0L; foreach($it in $items){$itemSize=Get-ItemSize $it; $it|Add-Member PortablePlannedSize ([long]$itemSize) -Force; $size+=$itemSize}
-    $plan += [pscustomobject]@{Dir=$d;Items=$items;Count=$items.Count;Size=$size}; $grand+=$size
+    $size = 0L
+    foreach ($it in $items) { $size += [long]$it.PortablePlannedSize }
+    $plan += [pscustomobject]@{Dir=$target.Relative;Path=$p;Kind=$target.Kind;Items=$items;Count=$items.Count;Size=$size}
+    $grand+=$size
 }
 } catch {
     Write-Host ("CLEANUP_PLAN_FAILED rows=" + $plan.Count + " (incomplete enumeration; no cleanup performed)") -ForegroundColor Red
@@ -568,12 +712,38 @@ Write-Host ""
 Write-Host "将清理以下内容：" -ForegroundColor Yellow
 foreach ($row in $plan) { Write-Host ("  {0,-18} {1,5} 项  {2,12:N0} 字节" -f $row.Dir,$row.Count,$row.Size) }
 Write-Host ("  ---- 合计约 " + [math]::Round($grand / 1MB, 2) + " MB ----") -ForegroundColor Yellow
+if ($FullReset) {
+    Write-Host '完整重置仅显示上方范围摘要：执行时会按原规则重新检查已选目录，并可能重建配置；不是逐路径清单。' -ForegroundColor Red
+} else {
+    Write-Host '本次逐路径清单（只会处理这些项目；目录到删除时必须为空）：'
+    foreach ($row in $plan) {
+        foreach ($entry in $row.Items) {
+            $label = if ($entry.IsDirectory) { '空目录' } else { '文件' }
+            Write-Host ("  [{0}] {1}" -f $label,(Format-CleanupRelativePath $entry.FullName))
+        }
+    }
+}
 if ($WhatIf) { [Console]::WriteLine('CLEANUP_PREVIEW'); Write-Host "[预览模式] 未删除任何文件。" -ForegroundColor Cyan; if ($null -ne $CleanupPackageFileLock) { $CleanupPackageFileLock.Dispose(); $CleanupPackageFileLock = $null }; exit 0 }
 if (-not $Yes) { if (-not (Read-YesNo "确认执行清理？" 'N')) { [Console]::WriteLine(); [Console]::WriteLine('CLEANUP_CANCELLED'); Write-Host "已取消，未删除任何文件。" -ForegroundColor Cyan; if ($null -ne $CleanupPackageFileLock) { $CleanupPackageFileLock.Dispose(); $CleanupPackageFileLock = $null }; exit 0 } }
 # Preserve the exact legacy bytes before the first destructive operation.
 # The next launcher parses them strictly and commits the sidecar before removal.
-try { Save-UnmigratedExtensionConfig }
-catch { Write-Host 'CLEANUP_LEGACY_PRESERVATION_FAILED; no cleanup performed.' -ForegroundColor Red; exit 1 }
+if ($FullReset) {
+    try { Save-UnmigratedExtensionConfig }
+    catch { Write-Host 'CLEANUP_LEGACY_PRESERVATION_FAILED; no cleanup performed.' -ForegroundColor Red; exit 1 }
+}
+if (-not $FullReset) {
+    try {
+        foreach ($row in $plan) {
+            foreach ($entry in $row.Items) {
+                if (-not (Test-FrozenCleanupEntry $entry $row.Path $row.Kind)) { throw 'Cleanup snapshot changed.' }
+            }
+        }
+    } catch {
+        Write-Host 'CLEANUP_SNAPSHOT_CHANGED：计划已变化，未删除任何文件；请重新预览。' -ForegroundColor Yellow
+        exit 1
+    }
+}
+
 $freed=0L; $errs=0
 # A locked/unremovable child can make directory removal throw after earlier
 # items have already been removed (including generated config.toml).
@@ -582,26 +752,34 @@ $freed=0L; $errs=0
 foreach ($row in $plan) {
     foreach ($item in $row.Items) {
         try {
-            if (Remove-PortableItem $item) {
+            $removed = if ($FullReset) { Remove-PortableItem $item } else { Remove-FrozenCleanupEntry $item $row.Path $row.Kind }
+            if ($removed) {
                 if ($item.PSObject.Properties['PortablePlannedSize']) { $freed += [long]$item.PortablePlannedSize }
-            } else { $errs++ }
+            } else {
+                $errs++
+                if (-not $FullReset) {
+                    Write-Host ("[跳过] 项目已变化、受保护或无法清理：" + (Format-CleanupRelativePath $item.FullName)) -ForegroundColor Yellow
+                }
+            }
         } catch {
             $errs++
-            Write-Host ("[失败] 无法完整清理：" + $item.FullName) -ForegroundColor Yellow
+            Write-Host ("[失败] 无法完整清理：" + (Format-CleanupRelativePath $item.FullName)) -ForegroundColor Yellow
         }
     }
 }
-try {
-    Restore-CleanupSkeleton
-    # config.toml is generated runtime state, not persistent user configuration.
-    # Recreate a location-independent fail-safe bootstrap instead of preserving a
-    # possibly stale maintenance/YOLO snapshot. portable-extensions.toml is kept.
-    # cap_sid is intentionally preserved once Windows creates it: it is a sandbox
-    # capability-SID ledger tied to NTFS ACLs, not an ordinary disposable cache.
-    Write-SafeBootstrapConfig
-} catch {
-    $errs++
-    Write-Host ("[失败] 无法重建安全 bootstrap config：" + $_.Exception.Message) -ForegroundColor Red
+if ($FullReset) {
+    try {
+        Restore-CleanupSkeleton
+        # config.toml is generated runtime state, not persistent user configuration.
+        # Recreate a location-independent fail-safe bootstrap instead of preserving a
+        # possibly stale maintenance/YOLO snapshot. portable-extensions.toml is kept.
+        # cap_sid is intentionally preserved once Windows creates it: it is a sandbox
+        # capability-SID ledger tied to NTFS ACLs, not an ordinary disposable cache.
+        Write-SafeBootstrapConfig
+    } catch {
+        $errs++
+        Write-Host ("[失败] 无法重建安全 bootstrap config：" + $_.Exception.Message) -ForegroundColor Red
+    }
 }
 Write-Host ""
 if ($errs -eq 0) { Write-Host ("清理完成，释放约 " + [math]::Round($freed / 1MB, 2) + " MB。") -ForegroundColor Green }

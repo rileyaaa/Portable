@@ -53,7 +53,7 @@
 | `启动Codex-维护模式.bat` | 有意修改包内脚本、工具、Skills、Plugins 或 MCP 时使用；扩大包内可写范围，扩展仍须明确选择后启用。 |
 | `检查login_json.bat` | 检查 `login_json` 中待导入账号，生成包内 CSV 报告；会访问认证服务，网络失败不代表账号可删除；输入不可读、无法解析或指定索引不存在时保留原文件，不按失效凭证删除。 |
 | `检查隔离.bat` | 检查包内路径。双击会询问是否只读检查预设的宿主残留位置，默认拒绝。即使没有发现残留，也不能代替进程写入追踪（本命令不执行写入追踪）；不会删除宿主资料。 |
-| `清理缓存.bat` | 退出工具后清理包内缓存，包括浏览器 Cookies、网站登录状态和缓存；浏览器运行时拒绝清理。不删除 Codex 认证快照、切换/退出标记或安装身份。 |
+| `清理缓存.bat` | 默认只清可重建的 Python 字节码、pip HTTP 和 npm 下载缓存；保留本地对话、认证、配置、工作文件及浏览器 Cookies / 网站登录。支持 `-WhatIf` 查看包内相对路径；确定后只处理清单中未变化的项目。运行中的包或浏览器拒绝清理。 |
 
 命令行示例，在包根打开终端：
 
@@ -74,7 +74,7 @@
 | `work` | 默认项目工作区。 |
 | `home`、`sqlite` | Codex 配置、认证、会话和数据库状态；不要公开或整目录迁移给他人。 |
 | `login_json` | 待导入的账号文件与检查报告，按凭据管理。 |
-| `cache/browser` | 配套浏览器的 profile、缓存、崩溃和临时下载、进程用户目录；任务结束保留，通过“清理缓存”统一删除。 |
+| `cache/browser` | 配套浏览器 profile、缓存和进程用户目录；任务退出与默认清缓存均保留，只有明确完整重置才按原规则清理。 |
 | `cache`、`tmp`、`home-runtime`、`appdata` 等 | 包内缓存、临时文件及工具用户状态；部分路径会进一步指向本次会话目录。 |
 | `tool`、`home/skills`、`home/plugins` | 工具、技能和插件。变量或目录存在不代表对应工具已安装。 |
 | `Version_History` | 与根脚本同步的常用/YOLO 四份模式模板，以及独立账号格式转换子项目。 |
@@ -221,7 +221,7 @@ Go、uv 系列和可再生 Python 字节码仍不包含在默认包中。已恢�
 .\tool\automation\start-browser.ps1 -Check
 ```
 
-Chromium 使用包内固定 `b01\chrome.exe`，检查不启动浏览器；缺少工件时按固定清单修复，只有明确选择安装任务才使用 `install-browser.ps1 -Install`。实际任务通过 browser-debug 技能选择已授权的包内脚本或 stdio MCP。浏览器资料默认在 `cache/browser` 保留，清理使用根 BAT；活动期间拒绝并行打开或清理。
+Chromium 使用包内固定 `b01\chrome.exe`，检查不启动浏览器；缺少工件时按固定清单修复，只有明确选择安装任务才使用 `install-browser.ps1 -Install`。实际任务通过 browser-debug 技能选择已授权的包内脚本或 stdio MCP。浏览器资料留在 `cache/browser`；默认清缓存不删除它。需要完整重置可先用 `清理缓存.bat -CleanAll -WhatIf` 看范围摘要（并非逐路径清单），再明确执行；`-CleanWork`、`-CleanSkills`、`-CleanPlugins` 只额外选中各自类别。活动期间拒绝并行操作。
 
 Android Platform Tools 37.0.1 已随包提供；目前仅允许包内受保护 ADB 检查 `tool\python\python.exe -I -B tool\portable-adb.py --check`。原生 ADB 仍未完成安全 profile / 设备 / 进程与文件清理验收，不把退出 2/3/4 或版本字符串视作可运行授权。通用 OCR、完整 SDK/JDK、Appium、LibreOffice、Pandoc 等未预置；课件简中 OCR 备援是独立例外。
 
