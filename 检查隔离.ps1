@@ -94,20 +94,66 @@ if ($PromptHostScan -and -not $ScanHostResidue) {
     if ($answer -match '^(?i:y|yes)$') { $ScanHostResidue = $true }
 }
 
+function Get-FixedPackageDirectoryState {
+    param([string]$DirectoryRoot,[string]$Relative)
+    # Only fixed names under the root already checked by this script's bootstrap.
+    if ($Relative -cnotmatch '^(?:[a-z][a-z_-]*|[.]agents)(?:\\(?:[a-z][a-z_-]*|[.]agents))*$') {
+        return 'UNVERIFIABLE'
+    }
+    $current=$DirectoryRoot
+    foreach ($segment in ($Relative -split '\\')) {
+        try {
+            $current=Join-Path $current $segment
+            $item=Get-Item -LiteralPath $current -Force -ErrorAction Stop
+        } catch {
+            if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::ObjectNotFound -and
+                $_.FullyQualifiedErrorId -ceq 'PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand') {
+                return 'MISSING'
+            }
+            return 'UNVERIFIABLE'
+        }
+        if ($null -eq $item -or $item.PSProvider.Name -ne 'FileSystem' -or
+            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+            ($item.PSObject.Properties['LinkType'] -and $item.LinkType) -or
+            ([string]$item.Mode).Contains('l')) {
+            return 'UNVERIFIABLE'
+        }
+        if (-not $item.PSIsContainer) { return 'WRONG_TYPE' }
+    }
+    return 'DIRECTORY'
+}
+
+function Write-FixedPackageDirectoryState {
+    param([string]$Path,[string]$State,[switch]$Optional)
+    switch ($State) {
+        'DIRECTORY'  { Write-Host "  OK  $Path" }
+        'MISSING'    {
+            if ($Optional) { Write-Host "  提示：可选目录缺少：$Path" -ForegroundColor DarkGray }
+            else { Write-Host "  缺少目录：$Path" -ForegroundColor Yellow }
+        }
+        'WRONG_TYPE' { Write-Host "  警告：不是目录（或父路径不是目录）：$Path" -ForegroundColor Yellow }
+        default      { Write-Host "  警告：无法验证目录（可能为链接或无法读取）：$Path" -ForegroundColor Yellow }
+    }
+}
+
 Write-Host "当前便携包目录： $Root" -ForegroundColor Cyan
 Write-Host ""
+Write-Output 'PACKAGE_PATH_SNAPSHOT=POST_BOOTSTRAP_FIXED_PATHS_ONLY'
+Write-Output 'HOST_WRITE_MONITOR=NOT_RUN'
+Write-Host "这是启动初始化后的固定路径快照；初始化可能已补建部分目录。"
 Write-Host "包根安全检查：" -ForegroundColor Green
 Write-Host "  OK  入口及包根祖先不含 hardlink/junction/symlink/reparse point"
 
-$KnownInside = @('home','logs','sqlite','login_json','tmp','work','cache','appdata','localappdata','programdata','home-runtime','tool') | ForEach-Object { Join-Path $Root $_ }
+$KnownInside = @('home','logs','sqlite','login_json','tmp','work','cache','appdata','localappdata','programdata','home-runtime','tool')
+$KnownInsideStates = @{}
 $PackageWarnings = $false
 Write-Host ""
-Write-Host "包内目录检查：" -ForegroundColor Green
-foreach ($p in $KnownInside) {
-    if (Test-Path -LiteralPath $p) {
-        if (Test-IsUnderDirectory -Path $p -Directory $Root) { Write-Host "  OK  $p" }
-        else { $PackageWarnings=$true; Write-Host "  警告：路径越界或含重解析点：$p" -ForegroundColor Yellow }
-    } else { Write-Host "  缺少 $p" -ForegroundColor Yellow; $PackageWarnings=$true }
+Write-Host "包内固定目录快照：" -ForegroundColor Green
+foreach ($relative in $KnownInside) {
+    $state=Get-FixedPackageDirectoryState -DirectoryRoot $Root -Relative $relative
+    $KnownInsideStates[$relative]=$state
+    Write-FixedPackageDirectoryState -Path (Join-Path $Root $relative) -State $state
+    if ($state -ne 'DIRECTORY') { $PackageWarnings=$true }
 }
 
 function Test-LegacyOpenPyxlRootTemp($item) {
@@ -126,21 +172,25 @@ Write-Host ""
 Write-Host "包内临时残留检查：" -ForegroundColor Green
 $RootTempJunk=@(Get-ChildItem -LiteralPath $Root -Force -File -ErrorAction Stop | Where-Object { Test-LegacyOpenPyxlRootTemp $_ })
 $TmpTempJunk=@(); $TmpDir=Join-Path $Root 'tmp'
-if (Test-Path -LiteralPath $TmpDir) { $TmpTempJunk=@(Get-ChildItem -LiteralPath $TmpDir -Force -File -ErrorAction Stop | Where-Object { Test-LoginJsonTempFile $_ }) }
+$TmpExamined=($KnownInsideStates['tmp'] -eq 'DIRECTORY' -and (Test-IsUnderDirectory -Path $TmpDir -Directory $Root))
+if ($TmpExamined) { $TmpTempJunk=@(Get-ChildItem -LiteralPath $TmpDir -Force -File -ErrorAction Stop | Where-Object { Test-LoginJsonTempFile $_ }) }
 if ($RootTempJunk.Count) { $PackageWarnings=$true; Write-Host "  发现包根旧版 openpyxl 临时残留：$($RootTempJunk.Count) 个" -ForegroundColor Yellow } else { Write-Host "  未发现包根旧版 openpyxl 临时残留" }
-if ($TmpTempJunk.Count) { $PackageWarnings=$true; Write-Host "  发现 tmp 内账号检测临时残留：$($TmpTempJunk.Count) 个" -ForegroundColor Yellow } else { Write-Host "  未发现 tmp 内账号检测临时残留" }
+if (-not $TmpExamined) { $PackageWarnings=$true; Write-Host "  未检查 tmp 内临时残留：目录无法验证。" -ForegroundColor Yellow }
+elseif ($TmpTempJunk.Count) { $PackageWarnings=$true; Write-Host "  发现 tmp 内账号检测临时残留：$($TmpTempJunk.Count) 个" -ForegroundColor Yellow } else { Write-Host "  未发现 tmp 内账号检测临时残留" }
 
 Write-Host ""
 Write-Host "插件隔离检查（包内）：" -ForegroundColor Green
 $CodexHome=Join-Path $Root 'home'; $PluginRoot=Join-Path $CodexHome 'plugins'; $PluginMarketplace=Join-Path $CodexHome '.agents\plugins\marketplace.json'
-foreach ($p in @($PluginRoot,(Split-Path -Parent $PluginMarketplace))) {
-    if (Test-IsUnderDirectory -Path $p -Directory $Root) { Write-Host "  OK  包内插件路径：$p" }
-    else { $PackageWarnings=$true; Write-Host "  警告：插件路径不安全：$p" -ForegroundColor Yellow }
-}
-if (-not (Test-IsUnderDirectory -Path $PluginMarketplace -Directory $Root)) {
+$PluginRootState=Get-FixedPackageDirectoryState -DirectoryRoot $Root -Relative 'home\plugins'
+$MarketplaceParentState=Get-FixedPackageDirectoryState -DirectoryRoot $Root -Relative 'home\.agents\plugins'
+Write-FixedPackageDirectoryState -Path $PluginRoot -State $PluginRootState -Optional
+Write-FixedPackageDirectoryState -Path (Split-Path -Parent $PluginMarketplace) -State $MarketplaceParentState -Optional
+if ($PluginRootState -in @('WRONG_TYPE','UNVERIFIABLE')) { $PackageWarnings=$true }
+if ($MarketplaceParentState -in @('WRONG_TYPE','UNVERIFIABLE') -or
+    ($MarketplaceParentState -eq 'DIRECTORY' -and -not (Test-IsUnderDirectory -Path $PluginMarketplace -Directory $Root))) {
     $PackageWarnings=$true
-    Write-Host "  警告：Marketplace JSON 路径不安全，未读取。" -ForegroundColor Yellow
-} elseif (Test-Path -LiteralPath $PluginMarketplace) {
+    Write-Host "  警告：Marketplace JSON 路径不安全或无法验证，未读取。" -ForegroundColor Yellow
+} elseif ($MarketplaceParentState -eq 'DIRECTORY' -and (Test-Path -LiteralPath $PluginMarketplace)) {
     try {
         $marketItem=Get-Item -LiteralPath $PluginMarketplace -Force -ErrorAction Stop
         if ($marketItem.PSIsContainer -or
@@ -158,7 +208,7 @@ if (-not (Test-IsUnderDirectory -Path $PluginMarketplace -Directory $Root)) {
     } catch { $PackageWarnings=$true; Write-Host "  警告：Marketplace JSON 非安全普通文件、无法读取或格式错误" -ForegroundColor Yellow }
 }
 # A path warning is not authorization to enumerate the linked target.
-if ((Test-IsUnderDirectory -Path $PluginRoot -Directory $Root) -and (Test-Path -LiteralPath $PluginRoot -PathType Container)) {
+if ($PluginRootState -eq 'DIRECTORY' -and (Test-IsUnderDirectory -Path $PluginRoot -Directory $Root)) {
     foreach ($dir in Get-ChildItem -LiteralPath $PluginRoot -Directory -Force -ErrorAction Stop) {
         $manifest=Join-Path $dir.FullName '.codex-plugin\plugin.json'
         if (-not (Test-IsUnderDirectory -Path $manifest -Directory $Root)) {
@@ -214,9 +264,8 @@ if ($FoundHostResidue) { Write-Host "已发现宿主残留；本脚本只报告�
 elseif ($ScanHostResidue -and $PackageWarnings) { Write-Host "宿主常见残留未发现；包内仍有警告。" -ForegroundColor Yellow }
 elseif ($ScanHostResidue) { Write-Host "宿主常见残留未发现。" -ForegroundColor Green }
 elseif ($PackageWarnings) { Write-Host "包内检查完成，但有警告；宿主未扫描。" -ForegroundColor Yellow }
-else { Write-Host "包内隔离检查通过；宿主未扫描。" -ForegroundColor Green }
-Write-Output 'HOST_WRITE_MONITOR=NOT_RUN'
-Write-Host "本检查是路径存在性快照，不追踪进程写入，也不能判断已有残留由谁产生。零命中不等于无包外写入。" -ForegroundColor Yellow
+else { Write-Host "包内固定路径快照未发现警告；宿主未扫描。" -ForegroundColor Green }
+Write-Host "这个快照不还原初始化前状态，不追踪进程写入，也不能判断已有残留由谁产生。零命中不等于无包外写入。" -ForegroundColor Yellow
 Write-Host "仅在干净 Windows 测试环境用前后对照和进程文件访问记录验证实际写入。本脚本不扫描整台电脑、不清除宿主资料。"
 Write-Host "注意：Windows 事件日志、杀毒记录、DNS/系统网络缓存等不属于应用目录，便携脚本无法完全阻止。"
 if ($Pause) { pause }
