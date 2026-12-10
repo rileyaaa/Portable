@@ -1,11 +1,11 @@
-name: Portable Windows native Event API fixture-only v2 (one run)
+name: Portable Windows native Event API direct actor fixture-only v3 (one run)
 on:
   push:
     branches: [main]
-    paths: ['ci/portable-native-wevtapi-fixture-v2/ready-wevtapi-owned-dual-role-v2']
+    paths: ['ci/portable-native-wevtapi-fixture-v3-direct/ready-wevtapi-one-direct-actor-v3']
 permissions: {}
 concurrency:
-  group: portable-native-wevtapi-fixture-once-v2
+  group: portable-native-wevtapi-fixture-once-v3-direct
   cancel-in-progress: false
 jobs:
   fixture:
@@ -51,12 +51,12 @@ jobs:
           REV_REF="refs/heads/main"
           WORKFLOW=REPOSITORY+"/.github/workflows/portable-etw-calibration-pilot.yml@"+REV_REF
           CLOUD_ROOT="https://raw.githubusercontent.com/"
-          PREFIX="ci/portable-native-wevtapi-fixture-v2/"
-          MARKER_NAME="ready-wevtapi-owned-dual-role-v2"
+          PREFIX="ci/portable-native-wevtapi-fixture-v3-direct/"
+          MARKER_NAME="ready-wevtapi-one-direct-actor-v3"
           MARKER_BYTES=b"portable-wevtapi-owned-fixture-only-v1\n"
-          PIN="66da8cf333159fb0b00ed7c633e9174e8cb14997b4357bd40985d15400efad0c"
+          PIN="8fc06c417c35988fbfe14f0244b6594c70acf9848d15c736040f7b9ed56b44e4"
           SEAL="SOURCE-SHA256.json"
-          NAMES=set(['DIAGNOSTIC-MAP.json', 'bounded_job_state.py', 'bounded_receipts.py', 'compare_owned_windows_trace.py', 'etw_native.py', 'fixture_scope.py', 'held-fixture-rename.py', 'job_scope.py', 'native_boundary.py', 'pinned_job.py', 'registry_witness.py', 'run_owner.py', 'scope_readback.py', 'tracerpt_pilot.py', 'tracerpt_xml.py', 'wevt_worker.py', 'wevtapi_owned_etl.py'])
+          NAMES=set(['DIAGNOSTIC-MAP.json', 'bounded_job_state.py', 'bounded_receipts.py', 'compare_owned_windows_trace.py', 'direct_scope.py', 'etw_native.py', 'fixture_scope.py', 'held-fixture-rename.py', 'native_boundary.py', 'pinned_job.py', 'process_anchor.py', 'registry_witness.py', 'run_owner.py', 'scope_readback.py', 'tracerpt_pilot.py', 'tracerpt_xml.py', 'wevt_worker.py', 'wevtapi_owned_etl.py'])
           SHA=re.compile(r"[a-f0-9]{64}\Z")
           FAILURES={"HOSTED_ONLY","EVENT_CONTEXT","SOURCE_PATH","SOURCE_PAYLOAD","SOURCE_CLEANUP","OWNED_RUN_REFUSED"}
           
@@ -75,7 +75,7 @@ jobs:
           def message(obj):
               line=json.dumps(obj,sort_keys=True,separators=(",",":"),ensure_ascii=True)
               check(len(line)<=12000,"OWNED_RUN_REFUSED")
-              print("PORTABLE_WEVTAPI_OWNED_V2="+line,flush=True)
+              print("PORTABLE_WEVTAPI_OWNED_V3_DIRECT="+line,flush=True)
           
           
           def unique(items):
