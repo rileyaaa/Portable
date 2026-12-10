@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import stat
 import sys
+from zipfile import BadZipFile, ZipFile
 
 VENDOR_SHA256 = "6ec92c6dd8dc9c3175e11fcfcdebdce837ebc80fa417dabf26b31d9b2fd12a37"
 VENDOR = Path("tool/python/Lib/site-packages/bin/vba_extract.py")
@@ -38,7 +39,20 @@ def run_vba(root, args):
                 try:
                     ordinary(cwd / name, False)
                 except FileNotFoundError:
-                    pass
+                    continue
+                if name == OUTPUTS[1]:
+                    # An unsigned input never touches an unrelated prior signature file.
+                    # Match the SHA-pinned vendor's exact signature-member check.
+                    try:
+                        with ZipFile(args[0], "r") as book:
+                            if "xl/" + name not in book.namelist():
+                                continue
+                    except (BadZipFile, OSError, ValueError):
+                        # Leave the original input error handling to the vendor.
+                        # Actual creation remains exclusive even if the input changes.
+                        continue
+                print("portable-vba-extract: output already exists; choose an empty package directory", file=sys.stderr)
+                return 3
     except (OSError, ValueError):
         print("portable-vba-extract: unsafe path or unreviewed vendor; target NOT EXECUTED", file=sys.stderr)
         return 3
@@ -46,7 +60,14 @@ def run_vba(root, args):
     # In this fixed source, bare sys.exit() means usage (no arguments) or
     # a caught extraction error. Normal completion means actual extraction.
     old_argv = sys.argv
-    namespace = {"__name__": "__main__", "__file__": str(vendor)}
+    def exclusive_output(name, mode):
+        # The SHA-pinned vendor only opens these two fixed outputs with wb.
+        # x is enforced by the filesystem even if another file appears after preflight.
+        if name not in OUTPUTS or mode != "wb":
+            raise ValueError("unexpected VBA output request")
+        return open(name, "xb")
+
+    namespace = {"__name__": "__main__", "__file__": str(vendor), "open": exclusive_output}
     sys.argv = [str(vendor), *args]
     try:
         exec(compile(source, str(vendor), "exec"), namespace)
