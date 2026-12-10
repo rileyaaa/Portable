@@ -1,11 +1,11 @@
-name: Portable Windows inbox tracerpt fixture-only v2 (one run)
+name: Portable Windows inbox tracerpt fixture-only v3 (one run)
 on:
   push:
     branches: [main]
-    paths: ['ci/portable-inbox-tracerpt-fixture-v2-owned/ready-inbox-tracerpt-fixture-v2-owned']
+    paths: ['ci/portable-inbox-tracerpt-fixture-v3-e2e/ready-inbox-tracerpt-fixture-v2-owned']
 permissions: {}
 concurrency:
-  group: portable-inbox-tracerpt-fixture-once-v2
+  group: portable-inbox-tracerpt-fixture-once-v3
   cancel-in-progress: false
 jobs:
   fixture:
@@ -51,10 +51,10 @@ jobs:
           REV_REF="refs/heads/main"
           WORKFLOW=REPOSITORY+"/.github/workflows/portable-etw-calibration-pilot.yml@"+REV_REF
           CLOUD_ROOT="https://raw.githubusercontent.com/"
-          PREFIX="ci/portable-inbox-tracerpt-fixture-v2-owned/"
+          PREFIX="ci/portable-inbox-tracerpt-fixture-v3-e2e/"
           MARKER_NAME="ready-inbox-tracerpt-fixture-v2-owned"
-          MARKER_BYTES=b"portable-inbox-tracerpt-synthetic-v2-owned\n"
-          PIN="a7f1a124f9a31b55cc0563e542963325948add1be70c2992324aa280c8ebc56b"
+          MARKER_BYTES=b"portable-inbox-tracerpt-synthetic-v3-e2e\n"
+          PIN="1f4d7189aaeec4fa34a6adc8771217c7fd2c32090e2fb1498e1180541f7153a4"
           SEAL="SOURCE-SHA256.json"
           NAMES={"run_owner.py","tracerpt_pilot.py","fixture_scope.py","tracerpt_xml.py","etw_native.py",
                  "scope_readback.py","pinned_job.py","registry_witness.py","held-fixture-rename.py","verify_inbox.ps1",
@@ -78,7 +78,7 @@ jobs:
           def message(obj):
               line=json.dumps(obj,sort_keys=True,separators=(",",":"),ensure_ascii=True)
               check(len(line)<=12000,"OWNED_RUN_REFUSED")
-              print("PORTABLE_INBOX_OWNED_V2="+line,flush=True)
+              print("PORTABLE_INBOX_OWNED_V3="+line,flush=True)
           
           
           def unique(items):
