@@ -122,24 +122,161 @@ def replace_once(data: bytes, old: bytes, new: bytes, label: str) -> bytes:
     return data.replace(old, new, 1)
 
 
-def git(repo: Path, *args: str) -> bytes:
-    return subprocess.check_output(["git", "-C", str(repo), *args], stderr=subprocess.PIPE)
+def git(repo: Path, *args: str, body: bytes | None = None) -> bytes:
+    env = dict(os.environ)
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    return subprocess.check_output(["git", "-c", "core.fsmonitor=false", "-C", str(repo), *args],
+                                   input=body, env=env, stderr=subprocess.PIPE)
+
+
+CANDIDATE_RECORD = "candidate.json"
+CANDIDATE_PAYLOAD = "payload"
+RECORD_LIMIT = 64 * 1024
+
+
+def plain_dir(path: Path) -> None:
+    st = path.lstat()
+    require(stat.S_ISDIR(st.st_mode) and not (getattr(st, "st_file_attributes", 0) & 0x400),
+            "Unsafe directory: " + str(path))
+
+
+def approved_path(repo: Path, rel: str) -> Path:
+    require(rel in ALLOWED, "Refusing unapproved repo path " + rel)
+    p = repo
+    for piece in Path(rel).parts[:-1]:
+        p = p / piece
+        plain_dir(p)
+    p = repo / rel
+    plain(p)
+    return p
 
 
 def read_safe(repo: Path, rel: str) -> bytes:
-    require(rel in ALLOWED, "Refusing unapproved repo path " + rel)
-    path = repo / rel
+    return approved_path(repo, rel).read_bytes()
+
+
+def fingerprint(path: Path) -> dict:
     plain(path)
-    return path.read_bytes()
+    return {"size": path.stat().st_size, "sha256": file_digest(path)}
 
 
-def write_safe(repo: Path, updates: dict[str, bytes]) -> None:
-    require(set(updates) <= ALLOWED, "Unapproved update scope")
+def candidate_path(repo: Path, path: Path, *, label: str = "Candidate directory") -> Path:
+    require(path.is_absolute() and path.name not in ("", ".", ".."),
+            label + " must name an absolute path outside the checkout")
+    parent = path.parent.resolve(strict=True)
+    plain_dir(parent)
+    out = parent / path.name
+    git_dir = Path(git(repo, "rev-parse", "--absolute-git-dir").decode("utf-8").strip())
+    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+                  .decode("utf-8").strip())
+    for base in (repo, git_dir.resolve(strict=True), common.resolve(strict=True)):
+        require(not out.is_relative_to(base) and not base.is_relative_to(out),
+                label + " may not overlap checkout or Git storage")
+    return out
+
+
+def clean_base(repo: Path, base: str) -> None:
+    require(git(repo, "rev-parse", "HEAD").decode("ascii").strip() == base,
+            "Base commit changed during candidate preparation")
+    require(not git(repo, "status", "--porcelain", "--untracked-files=normal").strip(),
+            "Repository has uncommitted changes")
+
+
+def write_new(path: Path, data: bytes) -> None:
+    with path.open("xb") as fd:
+        require(fd.write(data) == len(data), "Short candidate write")
+        fd.flush()
+        os.fsync(fd.fileno())
+
+
+def check_payload(root: Path, rows: dict) -> None:
+    plain_dir(root)
+    dirs = {p.as_posix() for rel in rows for p in Path(rel).parents if p != Path(".")}
+    remaining = set(rows)
+
+    def visit(path: Path, prefix: str) -> None:
+        for p in path.iterdir():
+            rel = prefix + p.name
+            if rel in dirs:
+                plain_dir(p)
+                visit(p, rel + "/")
+            else:
+                require(rel in remaining, "Unexpected candidate member: " + rel)
+                require(fingerprint(p) == rows[rel]["after"],
+                        "Candidate payload differs: " + rel)
+                remaining.remove(rel)
+
+    visit(root, "")
+    require(not remaining, "Incomplete candidate payload")
+
+
+def stage_candidate(repo: Path, location: Path, updates: dict[str, bytes],
+                    base: str, version: str) -> None:
+    require(set(updates) == ALLOWED, "Candidate must contain the complete upgrade file set")
+    clean_base(repo, base)
+    out = candidate_path(repo, location)
+    rows = {}
     for rel, data in updates.items():
         require(isinstance(data, bytes), "Invalid update bytes")
-        read_safe(repo, rel)
+        rows[rel] = {"before": fingerprint(approved_path(repo, rel)),
+                     "after": {"size": len(data), "sha256": digest(data)}}
+    rec = (json.dumps({"schema": 1, "base": base, "version": version, "files": rows},
+                      ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+    require(len(rec) < RECORD_LIMIT, "Candidate record exceeds limit")
+    # Exclusive reservation cannot replace an old output. The checkout is
+    # never written; failures intentionally leave an incomplete, unused overlay.
+    out.mkdir(mode=0o700)
+    folder = out / CANDIDATE_PAYLOAD
+    folder.mkdir(mode=0o700)
     for rel, data in updates.items():
-        (repo / rel).write_bytes(data)
+        target = folder / rel
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_new(target, data)
+    check_payload(folder, rows)
+    record = out / CANDIDATE_RECORD
+    write_new(record, rec)
+    require(fingerprint(record) == {"size": len(rec), "sha256": digest(rec)},
+            "Candidate record readback differs")
+    clean_base(repo, base)
+    require(all(fingerprint(approved_path(repo, rel)) == row["before"] for rel, row in rows.items()),
+            "Source bytes changed during candidate preparation")
+    # No cleanup or publication of files remains after this single exclusive
+    # mkdir. A reader rehashes every file, even if the marker survives a fault.
+    (out / ("READY." + digest(rec))).mkdir(mode=0o700)
+
+
+def read_candidate(repo: Path, location: Path) -> dict:
+    root = candidate_path(repo, location)
+    plain_dir(root)
+    record = root / CANDIDATE_RECORD
+    incomplete = "Incomplete candidate; leave it unused and prepare a new directory"
+    require(record.exists(), incomplete)
+    plain(record)
+    with record.open("rb") as fd:
+        body = fd.read(RECORD_LIMIT)
+    require(len(body) < RECORD_LIMIT, "Oversize candidate record")
+    mark = root / ("READY." + digest(body))
+    require(mark.exists(), incomplete)
+    plain_dir(mark)
+    require(not any(mark.iterdir()) and {x.name for x in root.iterdir()} ==
+            {mark.name, CANDIDATE_RECORD, CANDIDATE_PAYLOAD}, "Invalid candidate layout")
+    data = json.loads(body)
+    require(isinstance(data, dict) and set(data) == {"schema", "base", "version", "files"} and
+            type(data["schema"]) is int and data["schema"] == 1 and isinstance(data["base"], str) and
+            re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", data["base"]) and
+            isinstance(data["files"], dict) and set(data["files"]) == ALLOWED, "Invalid candidate schema")
+    version_tuple(data["version"])
+    for row in data["files"].values():
+        require(isinstance(row, dict) and set(row) == {"before", "after"}, "Invalid candidate digest pair")
+        for state in row.values():
+            require(isinstance(state, dict) and set(state) == {"size", "sha256"} and
+                    type(state["size"]) is int and 0 <= state["size"] <= 650_000_000 and
+                    isinstance(state["sha256"], str) and re.fullmatch(r"[a-f0-9]{64}", state["sha256"]),
+                    "Invalid candidate digest entry")
+    check_payload(root / CANDIDATE_PAYLOAD, data["files"])
+    require(git(repo, "rev-parse", "HEAD").decode("ascii").strip() == data["base"],
+            "Candidate is for a different Git base")
+    return data
 
 
 class _RejectUpstreamRedirect(urllib.request.HTTPRedirectHandler):
@@ -521,10 +658,41 @@ def compile_updates(repo: Path, archive: Path, plan: dict) -> dict[str, bytes]:
     return result
 
 
-def check_index(repo: Path) -> None:
-    raw = git(repo, "diff", "--cached", "--name-only", "-z")
+def check_index(repo: Path, location: Path) -> None:
+    candidate = read_candidate(repo, location)
+    rows = candidate["files"]
+    raw = git(repo, "diff", "--cached", "--no-renames", "--name-only", "-z")
     names = {p.decode("utf-8") for p in raw.split(b"\0") if p}
-    require(names <= ALLOWED, "Unexpected staged changes: " + repr(names - ALLOWED))
+    expected = set()
+    for rel, row in rows.items():
+        path = approved_path(repo, rel)
+        require(fingerprint(path) == row["after"], "Working copy differs from candidate: " + rel)
+        entry = rel.encode("utf-8")
+        base_mode = re.fullmatch(rb"(100644|100755) blob [0-9a-f]+\t" + re.escape(entry) + rb"\0",
+                                 git(repo, "ls-tree", "-z", candidate["base"], "--", rel))
+        index_mode = re.fullmatch(rb"(100644|100755) [0-9a-f]+ 0\t" + re.escape(entry) + rb"\0",
+                                  git(repo, "ls-files", "--stage", "-z", "--", rel))
+        require(base_mode is not None and index_mode is not None and base_mode[1] == index_mode[1],
+                "Staged file mode differs from candidate baseline: " + rel)
+        if rel in UPSTREAM:
+            if row["before"] != row["after"]:
+                expected.add(rel)
+            continue  # For LFS the exact staged pointers are checked separately below.
+        attrs = git(repo, "check-attr", "-z", "filter", "--", rel)
+        require(attrs.split(b"\0") == [rel.encode("utf-8"), b"filter", b"unspecified", b""],
+                "Unexpected clean filter for candidate text: " + rel)
+        body = path.read_bytes()
+        require({"size": len(body), "sha256": digest(body)} == row["after"],
+                "Working copy changed during check: " + rel)
+        # Use the repo's built-in EOL/encoding conversion; no -w, no LFS.
+        expected_oid = git(repo, "hash-object", "--path=" + rel, "--stdin", body=body).strip()
+        index_oid = git(repo, "rev-parse", "--verify", ":" + rel).strip()
+        require(index_oid == expected_oid, "Staged bytes differ from candidate: " + rel)
+        base_oid = git(repo, "rev-parse", "--verify", candidate["base"] + ":" + rel).strip()
+        if expected_oid != base_oid:
+            expected.add(rel)
+    require(names == expected, "Index must match the complete candidate. Missing=" +
+            repr(sorted(expected - names)) + " unexpected=" + repr(sorted(names - expected)))
     mandatory = {"codex.exe", "codex-code-mode-host.exe",
                  "tool/runtime-manifest.json", "codex-package.json",
                  "run-codex.ps1", "login-json.ps1", "DEVELOPMENT.md"}
@@ -536,6 +704,7 @@ def check_index(repo: Path) -> None:
         require(records[i + 1] == "filter" and records[i + 2] == "lfs",
                 "Binary must remain managed by Git LFS: " + records[i])
     manifest = json.loads(read_safe(repo, "tool/runtime-manifest.json"))
+    require(manifest.get("version") == candidate["version"], "Runtime version differs from candidate")
     require(set(manifest.get("files", {})) == set(UPSTREAM) | {"codex-package.json"},
             "Staged runtime inventory no longer matches the local-only contract")
     total_lfs_bytes = 0
@@ -573,29 +742,43 @@ def main() -> int:
     parser.add_argument("--release-url")
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--archive", type=Path)
+    parser.add_argument("--candidate-dir", type=Path,
+                        help="outside-checkout staging overlay (new for --apply, sealed for --check-index)")
     args = parser.parse_args()
     root = args.repo.resolve(strict=True)
     require((root / ".git").exists() and (root / "codex.exe").is_file(),
             "Must use a complete checked-out portable repository")
     if not args.check_index:
-        require(not git(root, "status", "--porcelain", "--untracked-files=normal").strip(),
-                "Repository has uncommitted changes")
+        base = git(root, "rev-parse", "HEAD").decode("ascii").strip()
+        clean_base(root, base)
     if args.check_index:
-        check_index(root)
+        require(args.candidate_dir is not None, "--check-index requires the sealed --candidate-dir")
+        check_index(root, args.candidate_dir)
     elif args.metadata:
-        require(args.plan and not args.version,
-                "Metadata requires --plan, not a version argument")
+        require(args.plan and not args.version and args.candidate_dir is None,
+                "Metadata requires --plan, not a version or candidate argument")
+        requested_output = args.plan.absolute()
+        plan_output = candidate_path(root, requested_output, label="Plan file")
+        output_parent = plan_output.parent.stat()
+        require(not os.path.lexists(plan_output), "Plan file must not already exist")
         # Manual stable releases are selected from official GitHub metadata.
         # A URL remains accepted for explicitly reviewed prerelease dry runs only.
         url = args.release_url if args.release_url else latest_stable_release_url(root)
         if url is None:
             return 0
         plan = official_plan(root, url)
-        args.plan.parent.mkdir(parents=True, exist_ok=True)
-        args.plan.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+        # Fetching public metadata can take time. Refuse a changed destination
+        # rather than write through a now-stale pathname.
+        current_output = candidate_path(root, requested_output, label="Plan file")
+        require(current_output == plan_output and
+                os.path.samestat(output_parent, current_output.parent.stat()),
+                "Plan output directory changed while fetching release metadata")
+        # Exclusive creation also prevents clobbering a file appearing after preflight.
+        write_new(current_output, (json.dumps(plan, indent=2) + "\n").encode("utf-8"))
         print("UPGRADE_PLAN_CREATED=PASS")
     else:
-        require(args.plan and args.archive, "Expected --plan and --archive")
+        require(args.plan and args.archive and args.candidate_dir is not None,
+                "--apply requires --plan, --archive and a new --candidate-dir; it never edits the checkout")
         plan = json.loads(args.plan.read_text(encoding="utf-8"))
         require(args.version == plan["version"] and not args.release_url,
                 "Upgrade version does not match validated plan")
@@ -609,8 +792,9 @@ def main() -> int:
                 "https://github.com/openai/codex/releases/download/" +
                 plan["tag"] + "/" + ARCHIVE, "Unexpected archive source")
         changed = compile_updates(root, args.archive, plan)
-        write_safe(root, changed)
-        print("UPGRADE_CANDIDATE=PREPARED version=" + plan["version"])
+        stage_candidate(root, args.candidate_dir, changed, base, plan["version"])
+        print("UPGRADE_CANDIDATE=SEALED_OVERLAY version=" + plan["version"])
+        print("PROMOTE_ONLY_INTO_AN_INDEPENDENT_CHECKOUT_OF_THE_SAME_BASE")
         print("RUN_FULL_RELEASE_VALIDATION_BEFORE_DECLARING_COMPATIBLE_OR_PUBLISHED")
     return 0
 

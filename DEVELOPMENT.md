@@ -119,6 +119,15 @@ Python wheel 来源统一以实际 PyPI URL/hash 锁、运行时 manifest、历�
 
 保留 .github/maintenance/01-upgrade-runtime.py、02-compatibility.py、03-verify-cli-versions.py 作为人工源码准备、兼容检查和 CLI 工件审核，不是自动发布入口。升级时成对更新 Codex/Host 和必要资源、固定清单、摘要、版本映射及四份模式模板；版本变更须真实核对上游查找顺序、schema 和运行行为，不能直接复用旧豁免。使用包内 Python 与完整正常 Git 索引、实际水合 LFS 工件；源码构建仅在明确授权后按新标签运行 tool/package-release.py --check，再正常打包、逐成员审计和实际 Windows 解压 smoke，上传草稿并下载回读三附件验证后才发布。旧 r2 的复现应从其固定发布 SHA 检出，使用相应固定 wheel 输入，不能在当前 main 覆盖旧发布。
 
+### 人工升级 Codex 运行时（隔离暂存）
+
+1. 从已核对的干净基线开始，确认 Git LFS 工件已水合，记录 `git rev-parse HEAD`。先用包内 Python 运行 `01-upgrade-runtime.py --metadata --repo <原检出目录> --plan <全新外部计划文件>`；按计划取得对应的官方原始压缩档。计划、压缩档和暂存目录均放在检出目录与 Git 存储之外。计划文件的父目录须已存在；若目标已有文件或中断后留下部分计划，改用新路径，不覆盖原文件。查询期间不要移动计划目录或改变其指向；检测到目录改变时会停止写入。
+2. 使用 `--apply --repo <原检出目录> --version <计划版本> --plan <计划文件> --archive <官方压缩档> --candidate-dir <全新绝对路径>`。此命令只写隔离暂存；旧版不带 `--candidate-dir` 的调用会拒绝。看到 `UPGRADE_CANDIDATE=SEALED_OVERLAY` 才继续。中途失败就停用原暂存目录，下次换全新路径；不要手填 `READY.*`，也不要拿部分文件补写原检出目录。
+3. 此手工升级流程须使用单独的推广检出目录：从记录的同一基线另作干净 worktree 或独立检出，并保持相同 Git 属性与换行设置。核对 `candidate.json` 的基线、版本和文件清单，只把对应 `payload/` 中的原始字节逐个复制到该检出目录的同名路径；不得重编码或转换换行。只将这些路径加入该检出目录的索引，不加入暂存目录、回执或其他文件。原检出目录的文件、索引及分支不做升级。两个检出目录及其共同 Git 存储均不得与暂存目录重叠。
+4. 在独立检出目录执行 `--check-index --repo <独立检出目录> --candidate-dir <已封存的绝对路径>`。看到 `STAGED_EXACT_ALLOWLIST=PASS` 与 `STAGED_LFS_OID_SIZE_AND_MANIFEST_HASHES=PASS` 才进入人工差异审阅和正式验证。Git 规范化后对象未变的文本（例如内容相同的许可证）不会有 staged diff，但工作副本仍必须与暂存文件逐字节相同。验证失败不得提交；此流程不会自动提交、推送、触发 Actions 或发布。
+
+维护脚本回归：`python tests/test_runtime_upgrade_overlay.py`（Python 3.10+、Git 与 Git LFS）。使用本机临时合成检出目录、真实 Git/LFS 索引与假发行资料，不下载或执行 Codex、不证明 Windows 运行兼容性。
+
 源构建使用三份官方 wheel；离线时仅将固定三个原始文件放入 tmp/httpx-offline-wheels，再以新授权构建标签配合 --wheel-dir 指定。哈希或覆盖失败立即停止，不伪造 wheel 或新锁。客户 ZIP 不携带发布工具或构建输入文件。
 
 依赖同版修复保留 tool/setup-tools.ps1、python-lock.py 与 refresh-python-cli-shims.py：退出活动进程，已初始化的 Windows 终端内取得包独占锁，先核验清单与已安装元数据，wheel-only/--require-hashes，包内缓存和临时目录，安装/入口刷新/导入验证后才发布锁；不擅自升级、清除旧锁或使用宿主 pip。PyInstaller 使用包内 python.exe -m PyInstaller，工作与 spec 目录在任务 tmp、产物在 work、PYINSTALLER_CONFIG_DIR 在 cache/pyinstaller；只运行可信 spec/hook。Node npm/npx 保留受管入口，显式包内 --prefix，维护 Playwright 时用包内 npm ci --ignore-scripts --bin-links=false，并同步包锁、实际 b01 工件和摘要。浏览器下载限定固定来源，检查不启动浏览器。可选工具在独立包内暂存，明确授权、来源、架构、许可、摘要和实际验证后才进入默认集。
