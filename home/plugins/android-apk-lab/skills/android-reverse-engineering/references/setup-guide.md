@@ -1,6 +1,6 @@
 # Android Reverse Engineering — Codex Portable Setup
 
-This package uses a **package-local only** tool layout. Do not install dependencies into the Windows user profile, system directories, or persistent system/user `PATH`. `run-codex.ps1` adds the package-local tool directories to the current Codex process.
+This package uses a **package-local only** tool layout. Do not install dependencies into the Windows user profile, system directories, or persistent system/user `PATH`. `run-codex.ps1` adds selected package-local tool directories to the current Codex process.
 
 | Dependency | Package-local target | Upstream source |
 | --- | --- | --- |
@@ -9,7 +9,11 @@ This package uses a **package-local only** tool layout. Do not install dependenc
 | Vineflower | `tool/android/vineflower` | `https://github.com/Vineflower/vineflower/releases` |
 | dex2jar | `tool/android/dex2jar` | `https://github.com/pxb1988/dex2jar/releases` |
 | apktool | `tool/android/apktool` | `https://apktool.org/docs/install/` |
-| Android platform-tools / adb | `tool/android/sdk/platform-tools` | `https://developer.android.com/tools/releases/platform-tools` |
+| Bundled Android Platform Tools (standalone) | `tool/android/platform-tools/` | `https://developer.android.com/tools/releases/platform-tools` |
+
+The standalone directory is separate from the optional SDK under `tool/android/sdk/` and is not on the default `PATH`. For a non-ADB tool, use its explicit path from the package root, such as `.\tool\android\platform-tools\fastboot.exe --version` in PowerShell. Do not add the directory to `PATH` or fall back to a host copy. The example shows path selection only; it does not verify native execution or write isolation.
+
+For bundled ADB, only the `tool/portable-adb.py --check` preflight via the package Python is supported. It does not launch ADB or authorize native/device use.
 
 ## Procedure
 
