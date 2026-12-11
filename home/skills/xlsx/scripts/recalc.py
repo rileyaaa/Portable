@@ -51,7 +51,7 @@ def _stamp(path):
 def setup_libreoffice_macro(profile_dir: Path, timeout=30):
     url = profile_dir.as_uri()
     try:
-        run_soffice(
+        result = run_soffice(
             ["--headless", "--terminate_after_init", f"-env:UserInstallation={url}"],
             capture_output=True,
             timeout=timeout,
@@ -60,6 +60,12 @@ def setup_libreoffice_macro(profile_dir: Path, timeout=30):
         return None, SOFFICE_MISSING
     except subprocess.TimeoutExpired:
         return None, "LibreOffice timed out creating its profile; formulas were NOT recalculated"
+
+    if result.returncode != 0:
+        return None, (
+            f"LibreOffice failed to initialize its profile (exit {result.returncode}); "
+            "formulas were NOT recalculated"
+        )
 
     macro_dir = profile_dir / "user" / "basic" / "Standard"
     if not macro_dir.exists():
