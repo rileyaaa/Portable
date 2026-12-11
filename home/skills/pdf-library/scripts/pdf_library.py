@@ -774,9 +774,14 @@ def build_library(input_path: Path, library_path: Path, *, ocr="none",
 def search_library(library: Path, query: str, limit=5, max_chars=800) -> list[dict]:
     if not 1 <= limit <= 20 or not 80 <= max_chars <= 4000:
         raise ValueError("Search limits: 1..20 hits, 80..4000 characters per hit")
+    if "\0" in query:
+        raise ValueError("Search query cannot contain a NUL character")
     words = [word for word in query.split() if word]
     if not words:
         raise ValueError("A nonempty query is required")
+    # SQLite LIKE folds ASCII case only. Match the same escaped literals
+    # on the original text; full Unicode casefold changes character offsets.
+    patterns = [re.compile(re.escape(word), re.IGNORECASE | re.ASCII) for word in words]
     connection = _database(checked(library, exists=True, kind="dir"))
     try:
         terms = ["%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -786,8 +791,12 @@ def search_library(library: Path, query: str, limit=5, max_chars=800) -> list[di
         result = []
         for row in connection.execute(sql, (*terms, limit)):
             text = row["markdown"]
-            hits = [text.casefold().find(word.casefold()) for word in words]
-            start = max(0, min(hit for hit in hits if hit >= 0) - max_chars // 4)
+            hits = [pattern.search(text) for pattern in patterns]
+            if any(hit is None for hit in hits):
+                raise ValueError("Search index returned a non-matching page")
+            first = min(hits, key=lambda hit: (hit.start(), -hit.end()))
+            context = min(max_chars // 4, max(0, max_chars - (first.end() - first.start())))
+            start = max(0, first.start() - context)
             snippet = text[start:start + max_chars]
             result.append(dict(document=row["document"], page=row["page"],
                                text=snippet, truncated=start > 0 or start + max_chars < len(text)))

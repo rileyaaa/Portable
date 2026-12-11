@@ -1,6 +1,8 @@
 """Protect synthetic non-library SQLite files before persistent configuration."""
 from contextlib import closing
 import importlib.util
+import io
+import json
 from pathlib import Path
 import shutil
 import sqlite3
@@ -277,7 +279,7 @@ class PdfLibraryDatabaseTests(unittest.TestCase):
         def render(_file, **_kwargs):
             if callback is not None:
                 callback()
-            return [dict(page, markdown=page['markdown'] + _file.read_text() + '\n')]
+            return [dict(page, markdown=page['markdown'] + _file.read_text(encoding='utf-8') + '\n')]
 
         fake_pdf = SimpleNamespace(VersionBind='fixture')
         fake_formatter = SimpleNamespace(__version__='fixture')
@@ -472,6 +474,72 @@ class PdfLibraryDatabaseTests(unittest.TestCase):
             self.assertEqual(first[:offset] + second, text)
             self.assertLessEqual(len(first), 40000)
             self.assertTrue(self.module.search_library(self.library, 'end-of-page'))
+
+
+    def test_cli_search_snippets_keep_original_unicode_offsets(self):
+        source, _ = self._synthetic_pdf()
+        for index, prefix in enumerate(('Straße ' * 80, 'İzmir ' * 80, 'oﬃce ' * 80)):
+            with self.subTest(prefix=prefix[:12]):
+                document = f'資料 {index}.pdf'
+                pdf = source / document
+                needle = f'PORTABLE_NEEDLE_{index}'
+                pdf.write_text(prefix + needle + ' trailing' * 20, encoding='utf-8')
+                self._build_with_stub_renderer(pdf)
+                output = io.StringIO()
+                with mock.patch.object(sys, 'stdout', output):
+                    code = self.module.main([
+                        'search', '--library', str(self.library),
+                        '--query', needle.lower(), '--max-chars', '80',
+                    ])
+                self.assertEqual(code, 0)
+                hits = json.loads(output.getvalue())
+                self.assertEqual(len(hits), 1)
+                self.assertEqual(hits[0]['document'], document)
+                self.assertIn(needle, hits[0]['text'])
+                self.assertLessEqual(len(hits[0]['text']), 80)
+                self.assertTrue(hits[0]['truncated'])
+
+    def test_search_snippet_matches_sqlite_literal_case_semantics(self):
+        source, pdf = self._synthetic_pdf()
+        # The earlier ASCII spelling is not a SQLite LIKE match for Straße.
+        # Full Unicode casefold would select it instead of the real hit.
+        pdf.write_text('STRASSE ' + 'ordinary text ' * 80 + 'Straße ' +
+                       ' trailing' * 20, encoding='utf-8')
+        self._build_with_stub_renderer(source)
+        hits = self.module.search_library(self.library, 'Straße', max_chars=80)
+        self.assertEqual(len(hits), 1)
+        self.assertIn('Straße', hits[0]['text'])
+        self.assertNotIn('STRASSE', hits[0]['text'])
+        self.assertLessEqual(len(hits[0]['text']), 80)
+        self.assertEqual(self.module.search_library(self.library, 'straße', max_chars=80),
+                         hits)
+        self.assertEqual(self.module.search_library(self.library, 'Straẞe', max_chars=80),
+                         [])
+
+    def test_search_snippets_keep_long_literal_hit_and_escape_metacharacters(self):
+        source, pdf = self._synthetic_pdf()
+        needle = 'N' * 64 + r'80%_\x'
+        pdf.write_text('ordinary text ' * 80 + needle + ' trailing' * 20, encoding='utf-8')
+        variants = (needle.replace('%', 'abc'), needle.replace('_', 'a'), needle.replace('\\', ''))
+        for i, nonliteral in enumerate(variants):
+            (source / f'decoy-{i}.pdf').write_text(nonliteral, encoding='utf-8')
+        self._build_with_stub_renderer(source)
+        hits = self.module.search_library(self.library, needle.lower(), max_chars=80)
+        self.assertEqual([hit['document'] for hit in hits], [pdf.name])
+        self.assertIn(needle, hits[0]['text'])
+        self.assertLessEqual(len(hits[0]['text']), 80)
+        self.assertTrue(hits[0]['truncated'])
+
+    def test_search_rejects_sqlite_nul_truncation_before_opening_index(self):
+        stderr = io.StringIO()
+        with mock.patch.object(self.module, '_database') as database, \
+                mock.patch.object(sys, 'stderr', stderr):
+            code = self.module.main([
+                'search', '--library', str(self.library), '--query', 'foo\0bar',
+            ])
+        self.assertEqual(code, 1)
+        self.assertIn('NUL character', stderr.getvalue())
+        database.assert_not_called()
 
     def test_rejected_crashed_wal_database_keeps_all_original_files(self):
         self.library.mkdir(parents=True)
