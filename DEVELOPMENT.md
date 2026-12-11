@@ -115,7 +115,7 @@ Python wheel 来源统一以实际 PyPI URL/hash 锁、运行时 manifest、历�
 
 ## 维护与下一次发行
 
-当前 .github/workflows/release.yml 是已经使用完毕的一次性 r2 workflow：仅 workflow_dispatch、main，固定历史 parent/tree/源 SHA 和 r2 标签；清场后的 main 不应通过该固定守门。不得将它改成接受当前 main 或重发 r2。下一次发行须先取得用户对新版本的授权，审查新的固定运行组件、源码/依赖/许可和完整测试范围，再明确更新一次性门禁、版本及新的 notes 资源（保留旧 notes 和 release requests 原样）。已有 Release、Tag、附件不覆盖、不删除、不重发。
+当前 .github/workflows/release.yml 是历史 0.172.0 .4（r4）一次性 workflow：on 仅配置 workflow_dispatch，固定 v0.172.0-portable.4 标签；手动调用只接受 main，approved_source、main 和固定 dev/portable-0.172.0-r4-repack6 引用必须同 SHA，并继续通过历史源码门禁。publish 默认为 false；源码门禁虽保留历史 push 的 NO_PUBLISH_R4_INTEGRATION 分支，当前并未配置 push 触发。不得将该历史门禁放宽来接受当前 main 或重发 .4。下一次发行须先取得用户对新版本的授权，审查新的固定运行组件、源码/依赖/许可和完整测试范围，再明确更新一次性门禁、版本及新的 notes 资源（保留旧 notes 和 release requests 原样）。已有 Release、Tag、附件不覆盖、不删除、不重发。
 
 保留 .github/maintenance/01-upgrade-runtime.py、02-compatibility.py、03-verify-cli-versions.py 作为人工源码准备、兼容检查和 CLI 工件审核，不是自动发布入口。升级时成对更新 Codex/Host 和必要资源、固定清单、摘要、版本映射及四份模式模板；版本变更须真实核对上游查找顺序、schema 和运行行为，不能直接复用旧豁免。使用包内 Python 与完整正常 Git 索引、实际水合 LFS 工件；源码构建仅在明确授权后按新标签运行 tool/package-release.py --check，再正常打包、逐成员审计和实际 Windows 解压 smoke，上传草稿并下载回读三附件验证后才发布。旧 r2 的复现应从其固定发布 SHA 检出，使用相应固定 wheel 输入，不能在当前 main 覆盖旧发布。
 

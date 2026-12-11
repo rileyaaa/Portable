@@ -83,11 +83,14 @@ try {
         Assert-Equal 'login|--device-auth' ($script:Attempts[0] -join '|') 'Explicit device-auth arguments'
     }
 
-    Test-Case 'Explicit system_browser is the only browser-opening flow' {
-        Reset-LoginStub
-        Assert-Equal 0 (Invoke-CodexOfficialAccountLogin 'system_browser') 'Browser login result'
-        Assert-Equal 1 $script:Attempts.Count 'One browser attempt'
-        Assert-Equal 'login' ($script:Attempts[0] -join '|') 'Explicit browser arguments'
+    Test-Case 'System-browser choices fail before any process invocation' {
+        foreach ($Value in @('system_browser', ' SYSTEM_BROWSER ')) {
+            Reset-LoginStub
+            $Rejected = $false
+            try { $null = Invoke-CodexOfficialAccountLogin $Value } catch { $Rejected = $true }
+            Assert-Equal $true $Rejected 'System browser must remain unsupported'
+            Assert-Equal 0 $script:Attempts.Count 'Rejected flow must not launch a process'
+        }
     }
 
     Test-Case 'Unknown values fail before any process invocation' {
@@ -123,18 +126,18 @@ try {
         $null = New-Item -ItemType Directory -Path $script:Fixture
         $LocalFile = Join-Path $script:Fixture 'synthetic-local.ps1'
         $Encoding = New-Object Text.UTF8Encoding($true)
-        foreach ($Value in @('device_auth', 'system_browser')) {
+        [IO.File]::WriteAllText($LocalFile, '$env:CODEX_BROWSER_LOGIN_FLOW = "device_auth"', $Encoding)
+        Import-CodexPortableLocalEnv -Path $LocalFile
+        Assert-Equal 'device_auth' (Get-CodexBrowserLoginFlow $env:CODEX_BROWSER_LOGIN_FLOW) 'Supported local setting'
+        foreach ($Value in @('system_browser', ' SYSTEM_BROWSER ', 'auto')) {
             [IO.File]::WriteAllText($LocalFile, ('$env:CODEX_BROWSER_LOGIN_FLOW = "' + $Value + '"'), $Encoding)
             Import-CodexPortableLocalEnv -Path $LocalFile
-            Assert-Equal $Value (Get-CodexBrowserLoginFlow $env:CODEX_BROWSER_LOGIN_FLOW) 'Supported local setting'
+            Reset-LoginStub
+            $Rejected = $false
+            try { $null = Invoke-CodexOfficialAccountLogin $env:CODEX_BROWSER_LOGIN_FLOW } catch { $Rejected = $true }
+            Assert-Equal $true $Rejected 'Unsupported local choice must be rejected'
+            Assert-Equal 0 $script:Attempts.Count 'Unsupported local choice must not launch a process'
         }
-        [IO.File]::WriteAllText($LocalFile, '$env:CODEX_BROWSER_LOGIN_FLOW = "auto"', $Encoding)
-        Import-CodexPortableLocalEnv -Path $LocalFile
-        Reset-LoginStub
-        $Rejected = $false
-        try { $null = Invoke-CodexOfficialAccountLogin $env:CODEX_BROWSER_LOGIN_FLOW } catch { $Rejected = $true }
-        Assert-Equal $true $Rejected 'Invalid local choice must be rejected'
-        Assert-Equal 0 $script:Attempts.Count 'Invalid local choice must not launch a process'
     }
 } finally {
     [Environment]::SetEnvironmentVariable('CODEX_BROWSER_LOGIN_FLOW', $SavedFlow, 'Process')
