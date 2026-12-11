@@ -57,6 +57,34 @@ DEVELOPMENT_FILES = {
 }
 
 
+# The audited .175 review cohort intentionally omits exactly this optional
+# historical helper. Keep other releases and unversioned inventory unchanged.
+CHERRY_LEGACY = "Version_History/AI_API_Get_Models_Cherry_Rules.bat"
+CHERRY_EXCLUDED_CODEX_VERSION = "0.175.0"
+CHERRY_EXCLUDED_REASON = "Legacy optional Cherry helper omitted from the reviewed 0.175 customer cohort."
+REQUIRED_175_CUSTOMER_ENTRIES = RUNTIME_FILES | {
+    "tool/runtime-manifest.json", "env.ps1", "run-codex.ps1",
+    "Version_History/AI account format conversion/index.html",
+    "Version_History/AI account format conversion/app/app.js",
+    "Version_History/AI account format conversion/app/converter.js",
+    "Version_History/AI account format conversion/app/style.css",
+    "Version_History/YOLO mode专用包-env.ps1",
+    "Version_History/YOLO mode专用包-run-codex.ps1",
+    "tool/portable-adb.py", "tool/android/platform-tools/adb.exe",
+}
+
+
+def excludes_cherry_for_version(name: str, codex_version: str | None) -> bool:
+    return codex_version == CHERRY_EXCLUDED_CODEX_VERSION and name.casefold() == CHERRY_LEGACY.casefold()
+
+
+def require_versioned_customer_members(names, codex_version: str | None) -> None:
+    if codex_version == CHERRY_EXCLUDED_CODEX_VERSION:
+        missing = REQUIRED_175_CUSTOMER_ENTRIES - set(names)
+        if missing:
+            raise ValueError("Missing required 0.175 customer entries: " + ", ".join(sorted(missing)))
+
+
 def ordinary(path: Path, directory: bool = False) -> os.stat_result:
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
@@ -154,7 +182,7 @@ def clean_checkout(root: Path) -> tuple[str, int, list[str]]:
     return commit, timestamp, sorted(names)
 
 
-def customer_files(names: list[str]) -> tuple[list[str], dict[str, str]]:
+def customer_files(names: list[str], *, codex_version: str | None = None) -> tuple[list[str], dict[str, str]]:
     """Select customer files without weakening validation of the source tree."""
     unique_windows_names(names)
     included = []
@@ -164,7 +192,7 @@ def customer_files(names: list[str]) -> tuple[list[str], dict[str, str]]:
     for name in sorted(names):
         safe_name(name)
         folded = name.casefold()
-        reason = exact.get(folded)
+        reason = CHERRY_EXCLUDED_REASON if excludes_cherry_for_version(name, codex_version) else exact.get(folded)
         if reason is None:
             reason = next((reason for prefix, reason in prefixes.items()
                            if folded.startswith(prefix)), None)
@@ -251,26 +279,29 @@ def browser_identity(root: Path, names: list[str]) -> dict:
     return manifest
 
 
-def reject_development_archive_member(name: str) -> None:
+def reject_development_archive_member(name: str, *, codex_version: str | None = None) -> None:
     # Independent archive boundary: never trust the selection/manifest to
-    # exclude first-party automation and test controls.
+    # exclude first-party automation, test controls or the .175 legacy helper.
     safe_name(name)
+    if excludes_cherry_for_version(name, codex_version):
+        raise ValueError("Legacy Cherry helper cannot be archived in the 0.175 customer cohort: " + name)
     folded = name.casefold()
     if (folded in {".ac-trigger", ".ac-import", "ci", ".github", "tests"}
             or folded.startswith(("ci/", ".github/", "tests/"))):
         raise ValueError("Development control cannot be archived: " + name)
 
 
-def verify_zip(archive: Path, files: dict) -> None:
+def verify_zip(archive: Path, files: dict, *, codex_version: str | None = None) -> None:
     ordinary(archive)
     unique_windows_names(list(files))
+    require_versioned_customer_members(files, codex_version)
     for name in files:
-        reject_development_archive_member(name)
+        reject_development_archive_member(name, codex_version=codex_version)
     with zipfile.ZipFile(archive) as zipped:
         for member in zipped.namelist():
             if not member.startswith("Codex/"):
                 raise ValueError("Unexpected archive root.")
-            reject_development_archive_member(member[len("Codex/"):])
+            reject_development_archive_member(member[len("Codex/"):], codex_version=codex_version)
         if zipped.namelist() != ["Codex/" + name for name in files]:
             raise ValueError("Archive member list differs from the release input.")
         for name, expected in files.items():
@@ -369,6 +400,21 @@ def validate_release_tag(codex_version: str, version: str | None) -> str:
     if label is None or label.group("codex") != codex_version:
         raise ValueError("Release tag must match bundled Codex version and vX.Y.Z-portable.N format.")
     return version
+
+
+def release_inputs(root: Path, source_names: list[str], version: str):
+    # Resolve the actual runtime and tag before applying the .175-only policy.
+    # The legacy helper is not a runtime/browser/OCR dependency. Preserve the
+    # unversioned selector for callers and the prior order of normal checks.
+    names, excluded = customer_files(source_names)
+    ocr = ocr_distribution_identity(root, names)
+    manifest = runtime_identity(root, names)
+    browser = browser_identity(root, names)
+    version = validate_release_tag(manifest["version"], version)
+    if manifest["version"] == CHERRY_EXCLUDED_CODEX_VERSION:
+        names, excluded = customer_files(source_names, codex_version=manifest["version"])
+        require_versioned_customer_members(names, manifest["version"])
+    return names, excluded, ocr, manifest, browser, version
 
 
 HTTPX_BUILD_SPEC = "tool/httpx-build-inputs.json"
@@ -477,12 +523,8 @@ def build_release(root: Path, version: str, wheel_dir: Path | None = None) -> di
     # Validate every tracked input, including excluded development files, before
     # filtering. Exclusion must not hide linked paths, private state or LFS stubs.
     commit, timestamp, source_names = clean_checkout(root)
-    names, excluded = customer_files(source_names)
+    names, excluded, ocr_identity, manifest, browser, version = release_inputs(root, source_names, version)
     source_customer_names = set(names)
-    ocr_identity = ocr_distribution_identity(root, names)
-    manifest = runtime_identity(root, names)
-    browser = browser_identity(root, names)
-    version = validate_release_tag(manifest["version"], version)
     httpx = httpx_build_helper(root, source_names, commit)
     if wheel_dir is not None:
         if httpx is None:
@@ -535,7 +577,7 @@ def build_release(root: Path, version: str, wheel_dir: Path | None = None) -> di
                 files[name] = {"size": before.st_size, "sha256": digest.hexdigest()}
         if clean_checkout(root)[0] != commit:
             raise ValueError("Source checkout changed while packaging.")
-        verify_zip(archive, files)
+        verify_zip(archive, files, codex_version=manifest["version"])
         if build_inputs is not None:
             if set(files) != (source_customer_names - removed) | overlay.keys():
                 raise ValueError("ZIP member accounting differs from approved overlay.")
@@ -591,11 +633,7 @@ def main() -> None:
     root = Path(os.path.abspath(__file__)).parent.parent
     if args.check:
         commit, _, source_names = clean_checkout(root)
-        names, excluded = customer_files(source_names)
-        ocr_distribution_identity(root, names)
-        manifest = runtime_identity(root, names)
-        browser = browser_identity(root, names)
-        validate_release_tag(manifest["version"], args.version)
+        names, excluded, _, manifest, browser, _ = release_inputs(root, source_names, args.version)
         if args.wheel_dir is not None:
             raise ValueError("--wheel-dir is for the build, not source-only --check.")
         httpx_build_helper(root, source_names, commit)
