@@ -8,7 +8,7 @@ param(
     [switch]$Headed,
     [switch]$Check,
     [switch]$TaskAuthorized,
-    # Compatibility switch: browser data is now always kept until cache cleanup.
+    # Compatibility switch: task exit and default cache cleanup both retain browser data.
     [switch]$KeepSessionData
 )
 $ErrorActionPreference = 'Stop'
@@ -99,7 +99,7 @@ if ($Check) {
         BrowserVersionSource = 'configured browser pin, not an observed running version'
         BrowserExecutableIdentity = $identity
         BrowserDataDirectory = Join-Path (Join-Path $root 'cache') 'browser'
-        PersistentProfile = $true; Cleanup = 'Run the package cache cleaner after closing browser tasks'
+        PersistentProfile = $true; Cleanup = 'Default cache cleanup preserves the browser profile, Cookies and site logins. Full reset requires explicit -CleanAll; preview its broader scope with -CleanAll -WhatIf first.'
         AutomaticStart = $false; Mode = $(if ($TaskScript) { 'task-script' } else { 'stdio-mcp' }); Headed = [bool]$Headed
     } | ConvertTo-Json
     exit 0
@@ -126,7 +126,7 @@ try {
     }
     $start = New-AutomationStartInfo -Root $root -FilePath $node -WorkingDirectory $Workspace -Arguments $arguments -SessionDirectory $state.runtime
     # Foreground stdio only. The supervisor closes the complete browser job on exit.
-    # Profile/cache survive sequential tasks; only the package cache cleaner removes them.
+    # Profile/cache survive sequential tasks and default cleanup; explicit -CleanAll resets them.
     $failure = @{}
     try {
         $result = Invoke-PortableProcess -StartInfo $start -PackageRoot $root -TimeoutMs $timeout -FailureContext $failure
