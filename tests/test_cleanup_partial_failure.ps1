@@ -91,6 +91,9 @@ with Path(output).open("xb") as target:
     $helperDir=New-AutomationDirectory -Root $fixture -Path (Join-Path $fixture 'tool\automation')
     Copy-Item -LiteralPath (Join-Path $root 'tool\automation\portable-automation.ps1') -Destination $helperDir
     $persistent=@(
+        'antigravity\home\menu.json','antigravity\home\.gemini\config\synthetic-account',
+        'antigravity\home\.gemini\config\skills\personal\SKILL.md',
+        'antigravity\home\.gemini\antigravity-cli\synthetic.db','antigravity\cache\unknown.txt',
         'home\auth.json','home\auth-account-json.json','home\auth-browser.json',
         'home\auth-transition.block','home\logout-browser.block','home\logout-account_json.block',
         'home\installation_id','home\mode','home\portable-extensions.toml','home\cap_sid',
@@ -116,6 +119,12 @@ with Path(output).open("xb") as target:
     $PartialOptions = '-Yes -CleanAll -PreserveWork -PreserveSkills -PreservePlugins'
     if (-not $BaselineCommit) {
         $rebuildable=Put-FixtureFile 'cache\pycache\synthetic.cpython-314.pyc' 'synthetic bytecode cache, never executed'
+        $googleCache=Put-FixtureFile 'antigravity\cache\pycache\google.cpython-314.pyc' 'synthetic'
+        $inUse=[IO.File]::Open((Join-Path $fixture '.antigravity.instance.lock'),'OpenOrCreate','ReadWrite','None')
+        try {
+            $busy=Run-Cleaner '-Yes'
+            Assert-Case ($busy -eq 2 -and [IO.File]::Exists($googleCache) -and [IO.File]::Exists($rebuildable)) 'Active Google session must block shared cleanup.'
+        } finally { $inUse.Dispose() }
         $session=Put-FixtureFile 'home\sessions\synthetic.jsonl' 'synthetic local session'
         $history=Put-FixtureFile 'home\history.jsonl' 'synthetic local history'
         $defaultBefore=@{}
@@ -123,9 +132,9 @@ with Path(output).open("xb") as target:
             $defaultBefore[$path]=[IO.File]::ReadAllText($path)
         }
         $exit=Run-Cleaner '-WhatIf'
-        Assert-Case ($exit -eq 0 -and [IO.File]::Exists($rebuildable)) 'Default preview removed rebuildable cache.'
+        Assert-Case ($exit -eq 0 -and [IO.File]::Exists($rebuildable) -and [IO.File]::Exists($googleCache)) 'Default preview removed rebuildable cache.'
         $exit=Run-Cleaner '-Yes'
-        Assert-Case ($exit -eq 0 -and -not [IO.File]::Exists($rebuildable) -and [IO.File]::Exists($blocked)) 'Default cleanup did not remove only selected cache.'
+        Assert-Case ($exit -eq 0 -and -not [IO.File]::Exists($googleCache) -and -not [IO.File]::Exists($rebuildable) -and [IO.File]::Exists($blocked)) 'Default cleanup did not remove only selected cache.'
         foreach ($path in $defaultBefore.Keys) {
             Assert-Case ([IO.File]::Exists($path) -and [IO.File]::ReadAllText($path) -ceq $defaultBefore[$path]) 'Default cleanup changed persistent state.'
         }
