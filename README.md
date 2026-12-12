@@ -1,28 +1,59 @@
-# Codex Portable（Windows x64）
+# AI Portable（Windows x64 开发版）
 
-将 Codex、启动器、包内工具和运行状态放在同一目录的便携项目，面向 **Windows x86-64、Windows PowerShell 5.1、本地 NTFS**，不支持 32 位 Windows。当前主客户端与 Code Mode Host 均为官方 **0.172.0**，用于文字与 Agent 工作，保留配套执行、搜索和沙箱组件，不包含语音聊天资源；来源和摘要见 [运行包清单](tool/runtime-manifest.json)。
+将 Codex、Antigravity 启动适配器、包内工具和运行状态放在同一目录的便携项目，面向 **Windows x86-64、Windows PowerShell 5.1、本地 NTFS**，不支持 32 位 Windows。当前主客户端与 Code Mode Host 均为官方 **0.172.0**，用于文字与 Agent 工作，保留配套执行、搜索和沙箱组件，不包含语音聊天资源；来源和摘要见 [运行包清单](tool/runtime-manifest.json)。
 
 默认面向 DBA 日常工作、爬虫与数据处理，也保留 Python 开发和调试能力。Python、Node 及已有文档/自动化运行依赖留在包内；Go 编译仍交给独立项目的手动 GitHub Actions，不预装 Go 编译器。Python EXE 打包已按用户授权恢复历史 PyInstaller，由 AI 直接调用包内 Python 的原生模块按任务使用，46339941069 的开发候选已在实际 Windows 受限 documents 任务完成最小 onedir EXE 构建、运行及清理；其他打包任务仍须按需验收。
 
 **`D:\Codex` 只是常用位置，不是固定路径。** 解压到其他本地目录后，启动器从自身位置确定包根，重新设置工具、配置、用户状态、缓存和临时目录。正式发行的实际验证范围与来源见对应 Release；附件须上传回读校验。真实账号、在线 Agent/Host 和跨电脑迁移仍需本机验收。
 
-## 正式发行与下载
+## 从统一入口开始
+
+本分支生成 `AI-Portable-r1-windows-x64.zip` 开发工件。r1 是便携包修订号。下方历史 Release 只含 Codex，尚未发布双核心正式版。请解压到新的本地 NTFS 目录，保留完整目录结构。
+
+双击 **启动AI.bat**，按 **1** 使用原 Codex 菜单，按 **2** 进入 Google Antigravity，按 **0** 退出。两个二级菜单的首屏可按 0 返回。再双击一次即可用另一核心，各自保留一个实例。两个窗口共享 `work`，可分别打开不同项目。同时编辑同一文件请自行协调，历史会话不会跨核心复制。
+
+| 任务 | 命令 |
+| --- | --- |
+| 原有自动化 | 将旧脚本中的启动文件名换为 `启动AI.bat`。不带核心选择器的非空参数仍走 Codex。 |
+| Codex 官方登录 | `启动AI.bat --codex login` |
+| 显式使用设备码 | `启动AI.bat --codex login --device-auth` |
+| Google 环境检查 | `启动AI.bat --antigravity --antigravity-check` |
+| 安装或验证 Google CLI | `启动AI.bat --antigravity --version` |
+| Google 登录、状态、退出 | 在 `启动AI.bat --antigravity` 后分别加 `login`、`login --status`、`logout` |
+| Google 继续会话 | `启动AI.bat --antigravity --continue` |
+
+### Google Antigravity 1.5.29
+
+首次需要核心时从 Google 下载到包内临时文件，通过 [固定 SHA-512](tool/antigravity-core.json) 后才安装到 `bin/agy.exe`。下载依赖 Windows 自带 curl，失败可在菜单 9 设置代理再试。已安装文件不匹配时停止，保留原件。确认所有 Google 窗口已关闭后移走损坏文件再重试。Codex 不依赖此次下载。
+
+菜单 1 开始，2 继续，3 列出会话，4 手动登录，5 查状态，6 切换账号，7 退出账号，8 设置模型、思考等级及运行模式，9 设置代理，I 检查环境。模型按 Google 账号可用名称填写，留空使用官方默认。启动请求官方 `--sandbox`，实际权限由 CLI 和 Windows 决定。代理与偏好写入 `antigravity/home/menu.json`。仅提供 Google 官方账号，未接入 API、第三方网关或导入账号。
+
+登录时手动复制 `agy login --no-browser` 提供的网址，按官方提示把授权码粘贴回原终端。Ctrl+C 取消，最长等待 10 分钟。已登录时由 CLI 恢复和刷新。非交互任务缺少登录时返回错误。专属用户目录为 `antigravity/home`，官方文件由 CLI 管理。启动时设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，不导出或转换 Google 凭据。尚未用真实账号证实完全避开 Windows 凭据管理器，换机可能需要重新登录。切换或退出前应考虑同一 Windows 用户的其他 Google CLI 会话。
+
+### 共享与维护
+
+- `tool`、`b01` 和 `home/skills` 只维护一份。Google 启动时在 `antigravity/home/.gemini/config/skills` 生成发现指引，引用原始文件，保留用户编辑。Codex 系统技能、专属插件及依赖其授权的路由不自动启用。
+- 网页任务使用包内 Playwright 和 Chromium。共享的 `cache/browser/profile` 由浏览器任务锁独占，冲突时只需稍后重试该任务。网站登录资料独立于两种 AI 官方登录。个人授权浏览器不会被启动器接管。
+- 两个核心各自持有独占文件锁。公共清理需要退出两个核心及浏览器任务，默认只选可重建缓存。完整重置沿用 Codex 旧范围，涉及共享工作区及浏览器，不能用来退出 Google 账号。
+- 环境变量与目录分离并非操作系统级沙箱。直接运行官方 EXE、在官方 TUI 内重新认证或使用第三方扩展可能调用系统浏览器。请退出该流程，从本启动器重新授权。
+
+## 历史 Codex 正式发行与下载
 
 - **最新版 [v0.172.0-portable.4](https://github.com/rileyaaa/Portable/releases/tag/v0.172.0-portable.4)**：Windows x64，2026-12-06 重发：修复干净 Windows 的 PowerShell 5.1 启动与桌面子脚本加载，运行策略不传给 Codex 子进程；同时修复缓存误删、凭证保留、TOML 与包内工具路径。ZIP SHA-256：`43192b884dbfd8a808070bba18bf85d1c52a2819bd494a90ee55bc730ae172b3`。
 - **前版 [v0.172.0-portable.3](https://github.com/rileyaaa/Portable/releases/tag/v0.172.0-portable.3)**：Windows x64，随包提供 Node.js 26.14.0、npm 11.21.3、独立 rg 16.0.0；Codex 自带 rg 15.2.0。ZIP SHA-256：`3fd804feecc7ad92f1d9053f04458793b8b54a536aa3e85bd3a08f6690e7d25c`。
 
 两个版本均已正式发布。请从对应 Release 下载发行 ZIP 与同版 `SHA256SUMS`，不要把 GitHub 的 Source code ZIP 当作安装包。默认 PowerShell 7 模块隔离尚未完全确认，原生 ADB、交互式 Node REPL 和真实账号未实测。固定来源与三附件摘要见 [维护记录](DEVELOPMENT.md#正式发布索引)。
 
-## 开始使用
+## Codex 使用说明
 
-发行命名为 `Codex Portable <CodexVersion> - Portable r<N>`；同一客户端版本的打包更新递增便携修订。优先下载 [Releases](https://github.com/rileyaaa/Portable/releases) 中命名为 `Codex-Portable-版本-windows-x64.zip` 的发行附件，并用同次发布的 `SHA256SUMS` 核对摘要。客户发行包不包含第一方测试/夹具、CI、Git 配置、开发记录和打包器、用户运行数据；完整固定运行依赖和许可随包保留。GitHub 自动生成的 Source code ZIP 不等同于便携发行包。
+旧版 Codex 发行命名为 `Codex Portable <CodexVersion> - Portable r<N>`；同一客户端版本的打包更新递增便携修订。优先下载 [Releases](https://github.com/rileyaaa/Portable/releases) 中命名为 `Codex-Portable-版本-windows-x64.zip` 的发行附件，并用同次发布的 `SHA256SUMS` 核对摘要。客户发行包不包含第一方测试/夹具、CI、Git 配置、开发记录和打包器、用户运行数据；完整固定运行依赖和许可随包保留。GitHub 自动生成的 Source code ZIP 不等同于便携发行包。
 
 新版官方 EXE、搜索程序和配套浏览器使用 Git LFS 管理。通过 Git 克隆后先执行 `git lfs pull`；使用源码 ZIP 时确认其中包含实际 EXE，而不是文本形式的 LFS 指针。缺少实际工件时按[工具文档](#工具更新与包内命令)取得并校验完整运行包。
 
 1. 解压到独立目录，例如 `D:\Codex` 或 `E:\Tools\Codex Portable`。不要从压缩包、网络盘或 symlink/junction 路径运行。
 2. 保留清单中的六个运行文件：主客户端、Code Mode Host、两个根目录沙箱助手、`codex-package.json` 和 `codex-path/rg.exe`，以及布局所需的 `codex-resources` 目录，不要只复制两个 EXE。
-3. 按下文配置认证方式。使用自定义 API 时，需要接口地址、Key 和上游实际支持的模型名；官方账号可在启动菜单选择账号 JSON 或设备码登录。 有 Key 的自订端点必须走 HTTPS；HTTP 仅限 127.0.0.1 和 ::1 两个本机回环 IP。不要在 URL 中放入账号密码或查询参数。
-4. 双击 `启动Codex.bat`，按菜单选择登录、思考等级、网络和代理。默认工作目录为包内 `work`。
+3. 按下文配置认证方式。使用自定义 API 时，需要接口地址、Key 和上游实际支持的模型名；官方账号可在启动菜单选择账号 JSON 或手动网页授权。 有 Key 的自订端点必须走 HTTPS；HTTP 仅限 127.0.0.1 和 ::1 两个本机回环 IP。不要在 URL 中放入账号密码或查询参数。
+4. 双击 `启动AI.bat`，选择 1 后按菜单选择登录、思考等级、网络和代理。默认工作目录为包内 `work`。
 
 日常和维护都通过 BAT 进入。BAT 会在创建运行目录前检查包根祖先，并在启动 PowerShell 前重定向用户目录与缓存；直接执行 `powershell -File ...` 可能在项目脚本接管前使用宿主缓存。
 
@@ -43,13 +74,13 @@
 
 当前为 0.172.0；运行组件的查找顺序须经发布前兼容检查确认，省略 `codex-resources` 中两份重复助手和语音组件。当前保留六个运行文件（体积及摘要以清单为准）；不含 `tool` 工具和用户状态。0.166.0 新增的独立 `codex-exec-server.exe` 属于可选服务端程序，本地文字/TUI/Agent 不依赖它，本包已将其及 `codex-package.json` 的 `execServer` 字段一并省略；官方 npm 包也采用这种精简布局。`codex.exe` 本身仍内置 `exec-server` 子命令，便携启动器会拒绝直接调用该入口；删除独立 EXE 不等于在二进制级别移除全部网络/远程代码。
 
-交互界面、`resume` 和 `fork` 默认附带官方 `--no-daemon`，使用当前进程内的服务。0.166.0 共享后台服务禁止把状态目录放在其 CLI 包内，因此本包采用此模式保留包内 `home`；文字、Agent 和 Code Mode 仍可使用，共享后台服务功能不启用。若使用旧包遇到 `CODEX_HOME must be outside the source CLI package`，API 模式可临时通过 `.\启动Codex.bat --portable-auth api --no-daemon` 启动；沿用此前已保存的认证使用 `--portable-auth last`，它不等同于 API 模式。恢复会话在相同参数后加 `resume --last`。
+交互界面、`resume` 和 `fork` 默认附带官方 `--no-daemon`，使用当前进程内的服务。0.166.0 共享后台服务禁止把状态目录放在其 CLI 包内，因此本包采用此模式保留包内 `home`；文字、Agent 和 Code Mode 仍可使用，共享后台服务功能不启用。若使用旧包遇到 `CODEX_HOME must be outside the source CLI package`，API 模式可临时通过 `.\启动AI.bat --portable-auth api --no-daemon` 启动；沿用此前已保存的认证使用 `--portable-auth last`，它不等同于 API 模式。恢复会话在相同参数后加 `resume --last`。
 
 ## 五个 BAT 入口
 
 | 文件 | 用途与注意事项 |
 | --- | --- |
-| `启动Codex.bat` | 日常受限启动。无参数默认显示菜单；带参数可执行 `exec`、`resume` 等允许的客户端命令。 |
+| `启动AI.bat` | 日常受限启动。无参数默认显示菜单；带参数可执行 `exec`、`resume` 等允许的客户端命令。 |
 | `启动Codex-维护模式.bat` | 有意修改包内脚本、工具、Skills、Plugins 或 MCP 时使用；扩大包内可写范围，扩展仍须明确选择后启用。 |
 | `检查login_json.bat` | 检查 `login_json` 中待导入账号，生成包内 CSV 报告；会访问认证服务，网络失败不代表账号可删除；输入不可读、无法解析或指定索引不存在时保留原文件，不按失效凭证删除。 |
 | `检查隔离.bat` | 报告初始化后的包内固定路径快照，区分正常目录、缺少、不是目录、无法验证。初始化可能已补建部分目录，不能反推启动前状态。双击仍只询问是否只读查看预设宿主残留位置，默认拒绝。不会删除宿主资料，也不追踪进程写入（`HOST_WRITE_MONITOR=NOT_RUN`）；零命中不等于没有包外写入。 |
@@ -58,8 +89,8 @@
 命令行示例，在包根打开终端：
 
 ```powershell
-.\启动Codex.bat exec "检查当前项目"
-.\启动Codex.bat resume --last
+.\启动AI.bat exec "检查当前项目"
+.\启动AI.bat resume --last
 .\codex.exe --version
 ```
 
@@ -145,11 +176,11 @@ $env:CODEX_TUI_FULLSCREEN_TRANSCRIPT = "true"
 | --- | --- | --- |
 | `api` | 自定义 API / 本地 Provider | 自定义 API 使用本机配置中的 Key；Ollama 不要求 Key。 |
 | `account_json` | 从 `login_json` 选择并导入账号 | `home\auth-account-json.json` |
-| `browser` | 官方设备码登录（默认） | `home\auth-browser.json` |
+| `browser` | 手动网页授权，设备码可选 | `home\auth-browser.json` |
 
 `home\auth.json` 是当前活动槽位，`home\mode` 记录其认证模式。启动器从对应快照恢复活动槽位，并在正常退出或后续启动时将刷新后的凭据回收到正确快照；两种账号模式的长期快照分开保存。
 
-官方账号使用设备码登录，显示网址和一次性代码，不自动打开系统浏览器；可手动在配套浏览器或另一设备完成。账号需启用设备码登录，未启用时可改用账号 JSON。严格便携入口只接受 `device_auth`；旧的 `system_browser` 配置会被拒绝，请从 `env.local.ps1` 移除，不会回退至系统浏览器。
+官方账号默认采用 `manual_url`。启动器通过官方 app-server 显示完整网址，用户自行复制到同一台电脑的浏览器，保持终端开启并允许访问本机回调。按 R 重试，Q 或 Esc 取消。菜单 4 或显式设置 `CODEX_BROWSER_LOGIN_FLOW=device_auth` 可选用官方设备码，失败不会自动切换。旧版明确保存的设备码偏好仍生效，删除该项可恢复网页授权默认值。原有有效凭证沿用原位置。若已失效，请使用 `启动AI.bat --portable-auth browser logout` 后重新登录。`login status` 只检查本地配置。
 
 显式退出登录会删除对应快照并设置 `logout-*.block`，阻止旧快照复活；成功重新登录后才清除。`auth-transition.block` 表示认证切换未完成，`auth.json.invalid-transition-*` 是归属不明的恢复材料，都不能当普通迁移文件处理。
 
@@ -182,7 +213,7 @@ $env:CODEX_TUI_FULLSCREEN_TRANSCRIPT = "true"
 
 维护模式的 `mcp` / `plugin` 管理命令也需对应开关和 `--portable-extensions`，确保命令处理完整的该类配置；缺少时明确拒绝，不会清空保存的配置。成功修改只回写当前类型，另一类保持不变；查看无变更不回写。首次迁移旧 config 中的扩展时，先保存到 `home\portable-extensions.toml`，再重建生成配置；即使后续启动失败，也可重试。已有持久文件优先（空文件表示已清空），启动不会用旧配置覆盖它。
 
-需要启用已配置的扩展时，在本机配置中将对应开关设为 `true`，再通过 `.\启动Codex.bat --portable-extensions` 明确选择本次扩展会话；这个启动器参数不会传给官方 CLI。技能本身可按需读取，不要求启用整套插件。扩展配置保存不等于运行授权，实际工具调用仍须符合当前任务。浏览器 MCP 继续使用已有的前台 stdio 入口和用户 MCP 配置；按本次任务选择，默认不注册。子进程代理及配置示例见 `browser-debug` 技能。
+需要启用已配置的扩展时，在本机配置中将对应开关设为 `true`，再通过 `.\启动AI.bat --portable-extensions` 明确选择本次扩展会话；这个启动器参数不会传给官方 CLI。技能本身可按需读取，不要求启用整套插件。扩展配置保存不等于运行授权，实际工具调用仍须符合当前任务。浏览器 MCP 继续使用已有的前台 stdio 入口和用户 MCP 配置；按本次任务选择，默认不注册。子进程代理及配置示例见 `browser-debug` 技能。
 
 包内入口管理的用户资料、配置、下载临时文件和缓存随解压目录移动；任务脚本必须遵守同样的路径约定。这些路径设置不能阻止任意自行执行的程序越界，也不能控制 Windows 的事件日志等系统记录。常用模式提供写入沙箱；YOLO 的边界见上文。受控登录不会启动宿主浏览器。
 
