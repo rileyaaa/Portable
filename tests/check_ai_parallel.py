@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import shutil
+import zipfile
 import threading
 import time
 
@@ -257,6 +259,18 @@ def main():
     require(os.name == "nt", "Native Windows x64 required")
     require(not (root / ".git").exists() and not (root / "env.local.ps1").exists(),
             "--root must be a fresh disposable extraction (no checkout or personal configuration)")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        # The first extraction has already been launched to exercise first-use
+        # installation. Start concurrency tests from untouched archive members.
+        base = Path(os.environ["RUNNER_TEMP"])
+        archive = base / "readback/AI-Portable-r1-windows-x64.zip"
+        dest = base / "双开 验收"
+        dest.mkdir()
+        with zipfile.ZipFile(archive) as package:
+            package.extractall(dest)
+        pristine = dest / "AI-Portable"
+        shutil.copyfile(root / "bin/agy.exe", pristine / "bin/agy.exe")
+        root = pristine
     for path in ("home/auth.json", "home/auth-browser.json", "home/auth-account-json.json",
                  "antigravity/home/.gemini", "antigravity/home/menu.json"):
         require(not (root / path).exists(), "The smoke test needs unused AI profiles")

@@ -69,6 +69,7 @@ try {
         [Environment]::SetEnvironmentVariable($key,(New-AutomationDirectory $Root (Join-Path $private $dirs[$key])))
     }
     $env:ALLUSERSPROFILE = $env:PROGRAMDATA
+    $env:ANTIGRAVITY_PORTABLE_ANDROID_TOOLS = Join-Path $Root 'tool\android\platform-tools'
     $env:ANDROID_SDK_HOME = $profileHome
     $env:ADB_VENDOR_KEYS = Join-Path $env:ANDROID_USER_HOME 'adbkey'
     $env:ANDROID_ADB_LOG_PATH = Join-Path $session 'adb.log'
@@ -82,7 +83,7 @@ try {
     $env:GIT_CONFIG_GLOBAL = Join-Path $profileHome '.gitconfig'
     $env:GIT_CEILING_DIRECTORIES = $Root
     $paths = foreach ($rel in @('bin','python','python\Scripts','node','git\cmd','android\cli\bin',
-        'android\sdk\platform-tools','android\platform-tools','android\jdk\bin')) {
+        'android\sdk\platform-tools','android\jdk\bin')) {
         $path = Join-Path $Root ('tool\' + $rel)
         if ([IO.Directory]::Exists($path)) { Assert-AutomationPath $Root $path -Directory }
     }
