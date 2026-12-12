@@ -1,5 +1,5 @@
 ﻿# ============================================================
-# Codex Portable 隔离检查脚本
+# AI Portable 隔离检查脚本
 # 默认只检查包内；读取真实用户目录/注册表属于包外操作，必须显式授权。
 # 用法：
 #   .\检查隔离.ps1                       # 仅包内
@@ -97,7 +97,7 @@ if ($PromptHostScan -and -not $ScanHostResidue) {
 function Get-FixedPackageDirectoryState {
     param([string]$DirectoryRoot,[string]$Relative)
     # Only fixed names under the root already checked by this script's bootstrap.
-    if ($Relative -cnotmatch '^(?:[a-z][a-z_-]*|[.]agents)(?:\\(?:[a-z][a-z_-]*|[.]agents))*$') {
+    if ($Relative -cnotmatch '^(?:[a-z][a-z_-]*|[.](?:agents|gemini))(?:\\(?:[a-z][a-z_-]*|[.](?:agents|gemini)))*$') {
         return 'UNVERIFIABLE'
     }
     $current=$DirectoryRoot
@@ -155,6 +155,36 @@ foreach ($relative in $KnownInside) {
     Write-FixedPackageDirectoryState -Path (Join-Path $Root $relative) -State $state
     if ($state -ne 'DIRECTORY') { $PackageWarnings=$true }
 }
+
+# These directories are absent on a Codex-only installation. Never create a
+# Google profile or open its settings, sessions or credentials during a check.
+Write-Host 'Antigravity 可选目录与本地核心检查：' -ForegroundColor Green
+foreach ($relative in @('antigravity\home','antigravity\home\.gemini',
+                         'antigravity\home\.gemini\config\skills','antigravity\appdata',
+                         'antigravity\cache','antigravity\tmp')) {
+    $state = Get-FixedPackageDirectoryState -DirectoryRoot $Root -Relative $relative
+    Write-FixedPackageDirectoryState -Path (Join-Path $Root $relative) -State $state -Optional
+    if ($state -in @('WRONG_TYPE','UNVERIFIABLE')) { $PackageWarnings = $true }
+}
+$binState = Get-FixedPackageDirectoryState -DirectoryRoot $Root -Relative 'bin'
+try {
+    if ($binState -in @('WRONG_TYPE','UNVERIFIABLE')) { throw 'Unsafe bin' }
+    if ($binState -eq 'DIRECTORY' -and (Test-Path -LiteralPath (Join-Path $Root 'bin\agy.exe') -ErrorAction Stop)) {
+        if ($KnownInsideStates['tool'] -ne 'DIRECTORY') { throw 'Unsafe tool directory' }
+        $helper = Get-Item -LiteralPath (Join-Path $Root 'tool\antigravity-core.ps1') -Force -ErrorAction Stop
+        if ($helper.PSIsContainer -or $helper.LinkType -or ([string]$helper.Mode).Contains('l') -or
+            ($helper.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe core verifier' }
+        . $helper.FullName
+        [void](Resolve-AntigravityCore -Root $Root -Offline)
+        Write-Output 'ANTIGRAVITY_CORE=VERIFIED'
+    } else {
+        Write-Output 'ANTIGRAVITY_CORE=NOT_INSTALLED'
+    }
+} catch {
+    $PackageWarnings = $true
+    Write-Output 'ANTIGRAVITY_CORE=UNVERIFIABLE'
+}
+Write-Output 'ANTIGRAVITY_CREDENTIAL_STORE=NOT_INSPECTED'
 
 function Test-LegacyOpenPyxlRootTemp($item) {
     if ($null -eq $item -or $item.PSIsContainer) { return $false }
