@@ -32,13 +32,14 @@ jobs:
           Write-Host $raw
           "output=$($p.output_dir)" >> $env:GITHUB_OUTPUT
       - name: Offline adapter and policy regressions
+        timeout-minutes: 6
         run: |
           foreach ($test in 'test_candidate_windows_trace','test_antigravity_menu','test_antigravity_skills','test_codex_manual_login','test_mode_copies','test_release_package','test_helper_relocation','test_login_json_http','test_login_url_contract') {
             .\tool\python\python.exe -I -B -X utf8 "tests/$test.py"
             if ($LASTEXITCODE) { throw $test }
           }
-          foreach ($test in 'test_browser_login_flow','test_antigravity_core','test_auth_snapshot_type','test_auth_fresh_transition','test_launcher_argument_boundaries','test_runtime_preflight') {
-            powershell -NoProfile -ExecutionPolicy Bypass -File "tests/$test.ps1"
+          foreach ($test in 'test_browser_login_flow','test_antigravity_core','test_auth_snapshot_type','test_auth_fresh_transition') {
+            powershell -NonInteractive -NoProfile -ExecutionPolicy Bypass -File "tests/$test.ps1"
             if ($LASTEXITCODE) { throw $test }
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -89,6 +90,20 @@ jobs:
           python -X utf8 tests/test_ai_dispatcher.py
           if ($LASTEXITCODE) { throw 'AI dispatcher tests failed' }
           foreach ($test in 'test_cleanup_partial_failure','test_automation_process','test_isolation_link_boundaries') {
-            powershell -NoProfile -ExecutionPolicy Bypass -File "tests/$test.ps1"
+            powershell -NonInteractive -NoProfile -ExecutionPolicy Bypass -File "tests/$test.ps1"
+            if ($LASTEXITCODE) { throw $test }
+          }
+
+      - name: Verify pinned native CLI model schema and feature compatibility
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 4
+        run: python -X utf8 .github/maintenance/02-compatibility.py --repo . --native
+      - name: Verify argument handling and synthetic runtime tamper cases
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 4
+        run: |
+          foreach ($test in 'test_launcher_argument_boundaries','test_runtime_preflight') {
+            Write-Host $test
+            powershell -NonInteractive -NoProfile -ExecutionPolicy Bypass -File "tests/$test.ps1"
             if ($LASTEXITCODE) { throw $test }
           }

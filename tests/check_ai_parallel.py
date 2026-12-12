@@ -6,6 +6,7 @@ from ctypes import wintypes
 import hashlib
 import http.server
 import json
+import tomllib
 import os
 from pathlib import Path
 import subprocess
@@ -211,6 +212,9 @@ def check_scenario(root, env, browser_work, start_first, close_first, check_brow
                 child.until(lambda: MENU in child.output, "Google menu")
             else:
                 child.until(received.is_set, "real Codex request to loopback Responses")
+                config = (root / "home/config.toml").read_text(encoding="utf-8-sig")
+                require(tomllib.loads(config).get("check_for_update_on_startup") is False,
+                        "Generated Codex configuration does not disable startup updates")
             require(exclusive_lock_held(locks[name]), f"{name} did not hold its own lock")
         require(all(exclusive_lock_held(p) for p in locks.values()), "Client locks are not held simultaneously")
         preview(2)

@@ -59,8 +59,10 @@ try {
             Write-Host "PASS $command ($($p.ExitCode))"
         } finally { $p.Dispose() }
     }
-    Invoke-Managed '--codex --version' 0 '0\.177\.3\b'
-    Invoke-Managed '--antigravity --version' 0 '1\.5\.29\b'
+    $runtime = Get-Content "$root\tool\runtime-manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    $lock = Get-Content "$root\tool\antigravity-core.json" -Raw | ConvertFrom-Json
+    Invoke-Managed '--codex --version' 0 ([regex]::Escape($runtime.version)+'(?![.0-9-])')
+    Invoke-Managed '--antigravity --version' 0 ([regex]::Escape($lock.version)+'(?![.0-9-])')
     Invoke-Managed '--antigravity login --status' 1
     Invoke-Managed '--codex update' -1
     Invoke-Managed '--antigravity update' -1
@@ -75,11 +77,9 @@ try {
         Write-Host "Host notifications (all processes) $($outside.Count), matching product paths $($product.Count)"
         if ($product.Count) { throw 'Product path changed outside package' }
     }
-    $runtime = Get-Content "$root\tool\runtime-manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     foreach ($file in $runtime.files.psobject.Properties) {
         if ((Get-FileHash -LiteralPath (Join-Path $root $file.Name)).Hash -ne $file.Value.sha256) { throw 'Runtime drift' }
     }
-    $lock = Get-Content "$root\tool\antigravity-core.json" -Raw | ConvertFrom-Json
     if ((Get-FileHash "$root\bin\agy.exe" -Algorithm SHA512).Hash -ne $lock.sha512) { throw 'Google runtime drift' }
     Write-Host 'PASS inherited paths, selected host directories and runtime integrity'
 } finally {
