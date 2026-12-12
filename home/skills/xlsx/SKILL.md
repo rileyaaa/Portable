@@ -28,7 +28,7 @@ license: Proprietary. LICENSE.txt has complete terms
 
 > The package's Python toolset includes `openpyxl`, `pandas`, and `XlsxWriter`. MarkItDown and LibreOffice are optional; check the actual component only when the explicit task needs it, and report missing dependencies.
 
-> Script paths below are relative to this skill's directory. Resolve them to absolute paths and invoke helpers with the portable interpreter from a validated package-local task workspace. Do not write deliverables into the skill installation.
+> Set `$SkillDir` to this package's validated absolute `home/skills/xlsx` directory. Invoke helpers with the portable interpreter from a validated package-local task workspace. Do not write deliverables into the skill installation.
 
 ## Requirements for every output
 
@@ -50,16 +50,16 @@ engine, check formulas and references structurally and report the calculation ga
 do not claim the workbook was recalculated or overwrite formulas with guessed values.
 
 ```powershell
-& $env:CODEX_PYTHON scripts/recalc.py output.xlsx [timeout_seconds]   # default 30
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/recalc.py') output.xlsx 30   # timeout in seconds (optional, defaults to 30)
 ```
 
 The helper asks LibreOffice to calculate formulas, the file is **rewritten in place**, and you get JSON:
 `status` (`success` | `errors_found`), `total_formulas`, `total_errors`, and an
 `error_summary` naming up to 100 cells per error type (`locations_truncated` says how many it
 withheld — trust `total_errors`, not the length of the list). Fix what it names and run it
-again. **JSON with an `error` key instead of a `status` means nothing was recalculated**, and
-only that case exits non-zero — `errors_found` exits 0, so never treat a clean exit as a clean
-workbook.
+again. **JSON with an `error` key instead of a `status` means verification failed.** The working
+copy may already have changed. Check the original before retrying. An `errors_found` result
+exits 0, so never treat a clean exit as a clean workbook.
 
 **A green recalc proves your formulas *evaluate*, not that they are *right*.** An off-by-one
 range or a reference to the wrong row yields a clean, error-free file with wrong numbers.
@@ -111,4 +111,4 @@ lone edited cell mid-row is the commonest silent error · guard denominators tha
 
 ## Dependencies
 
-Bundled Python routes use `openpyxl`, `pandas`, or `XlsxWriter`; OOXML validation requires `lxml` and `defusedxml`. MarkItDown is optional for text extraction. Formula evaluation needs a compatible package-local calculation engine such as LibreOffice; `scripts/office/soffice.py` locates and isolates it but does not install it. Verify only task-relevant dependencies, and report unavailable recalculation or rendering honestly.
+Bundled Python routes use `openpyxl`, `pandas`, or `XlsxWriter`; OOXML validation requires `lxml` and `defusedxml`. MarkItDown is optional for text extraction. Formula evaluation needs a compatible package-local calculation engine such as LibreOffice; the internal LibreOffice helper does not install it. Use the recalculation entry point above; the Office validator does not perform XSD validation of Excel files. Verify only task-relevant dependencies, and report unavailable recalculation or rendering honestly.

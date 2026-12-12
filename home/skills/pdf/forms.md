@@ -1,11 +1,12 @@
-**CRITICAL: You MUST complete these steps in order. Do not skip ahead to writing code.**
+For an authorized form task, set `$SkillDir` to this package's validated absolute `home/skills/pdf` directory. Run the examples from a fresh package-local task workspace with an authorized input copy, not from the skill directory. Keep all outputs there and use new filenames.
 
-If you need to fill out a PDF form, first check to see if the PDF has fillable form fields. Run this script from this file's directory:
- `& $env:CODEX_PYTHON scripts/check_fillable_fields <file.pdf>`, and depending on the result go to either the "Fillable fields" or "Non-fillable fields" and follow those instructions.
+The first check requires optional package-local `pypdf`. On a missing dependency or other command failure, stop that step and report the gap; a failed check does **not** mean the PDF lacks form fields. Do not fall back to host tools. On success, follow the printed result to the appropriate section.
+
+`& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/check_fillable_fields.py') input.pdf`
 
 # Fillable fields
 If the PDF has fillable form fields:
-- Run this script from this file's directory: `& $env:CODEX_PYTHON scripts/extract_form_field_info.py <input.pdf> <field_info.json>`. It will create a JSON file with a list of fields in this format:
+- Read the field definitions: `& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/extract_form_field_info.py') input.pdf field_info.json`. It will create a JSON file with a list of fields in this format:
 ```
 [
   {
@@ -50,8 +51,8 @@ If the PDF has fillable form fields:
   }
 ]
 ```
-- Convert the PDF to PNGs (one image for each page) with this script (run from this file's directory):
-`& $env:CODEX_PYTHON scripts/convert_pdf_to_images.py <file.pdf> <output_directory>`
+- Convert the PDF to PNGs (one image for each page) with this script:
+`& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/convert_pdf_to_images.py') input.pdf images_dir`
 Then analyze the images to determine the purpose of each form field (make sure to convert the bounding box PDF coordinates to image coordinates).
 - Create a `field_values.json` file in this format with the values to be entered for each field:
 ```
@@ -71,8 +72,8 @@ Then analyze the images to determine the purpose of each form field (make sure t
   // more fields
 ]
 ```
-- Run the `fill_fillable_fields.py` script from this file's directory to create a filled-in PDF:
-`& $env:CODEX_PYTHON scripts/fill_fillable_fields.py <input pdf> <field_values.json> <output pdf>`
+- Run the `fill_fillable_fields.py` script to create a filled-in PDF:
+`& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/fill_fillable_fields.py') input.pdf field_values.json output.pdf`
 This script will verify that the field IDs and values you provide are valid; if it prints error messages, correct the appropriate fields and try again.
 
 # Non-fillable fields
@@ -81,7 +82,7 @@ If the PDF doesn't have fillable form fields, you'll add text annotations. First
 ## Step 1: Try Structure Extraction First
 
 Run this script to extract text labels, lines, and checkboxes with their exact PDF coordinates:
-`& $env:CODEX_PYTHON scripts/extract_form_structure.py <input.pdf> form_structure.json`
+`& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/extract_form_structure.py') input.pdf form_structure.json`
 
 This creates a JSON file containing:
 - **labels**: Every text element with exact coordinates (x0, top, x1, bottom in PDF points)
@@ -152,20 +153,20 @@ Create fields.json using `pdf_width` and `pdf_height` (signals PDF coordinates):
       "field_label": "Yes",
       "label_bounding_box": [260, 200, 280, 210],
       "entry_bounding_box": [285, 197, 292, 205],
-      "entry_text": {"text": "X"}
+      "entry_text": {"text": "X", "font_size": 7}
     }
   ]
 }
 ```
 
-**Important**: Use `pdf_width`/`pdf_height` and coordinates directly from form_structure.json.
+**Important**: For each `pages` entry in `form_structure.json`, copy `width` to `pdf_width` and `height` to `pdf_height` in `fields.json`. Keep the page number and use top-down PDF coordinates.
 
 ### A.4: Validate Bounding Boxes
 
 Before filling, check your bounding boxes for errors:
-`& $env:CODEX_PYTHON scripts/check_bounding_boxes.py fields.json`
+`& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/check_bounding_boxes.py') fields.json`
 
-This checks for intersecting bounding boxes and entry boxes that are too small for the font size. Fix any reported errors before filling.
+Stop on nonzero exit and fix the reported errors before filling.
 
 ---
 
@@ -175,7 +176,7 @@ Use this when the PDF is scanned/image-based and structure extraction found no u
 
 ### B.1: Convert PDF to Images
 
-`& $env:CODEX_PYTHON scripts/convert_pdf_to_images.py <input.pdf> <images_dir/>`
+`& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/convert_pdf_to_images.py') input.pdf images_dir`
 
 ### B.2: Initial Field Identification
 
@@ -190,21 +191,7 @@ For each field, note approximate pixel coordinates (they don't need to be precis
 
 For each field, crop a region around the estimated position to refine coordinates precisely.
 
-**Create a zoomed crop using ImageMagick:**
-```bash
-magick <page_image> -crop <width>x<height>+<x>+<y> +repage <crop_output.png>
-```
-
-Where:
-- `<x>, <y>` = top-left corner of crop region (use your rough estimate minus padding)
-- `<width>, <height>` = size of crop region (field area plus ~50px padding on each side)
-
-**Example:** To refine a "Name" field estimated around (100, 150):
-```bash
-magick images_dir/page_1.png -crop 300x80+50+120 +repage crops/name_field.png
-```
-
-(Note: if the `magick` command isn't available, try `convert` with the same arguments).
+Use bundled Pillow on the authorized page image in the task workspace. For example, `image.crop((50, 120, 350, 200))` gives a 300 × 80 crop starting at (50, 120). Save the crop under a new task-local name and keep its offset.
 
 **Examine the cropped image** to determine precise coordinates:
 1. Identify the exact pixel where the entry area begins (after the label)
@@ -242,14 +229,16 @@ Create fields.json using `image_width` and `image_height` (signals image coordin
 }
 ```
 
-**Important**: Use `image_width`/`image_height` and the refined pixel coordinates from the zoom analysis.
+**Important**: Use the actual saved PNG dimensions for `image_width`/`image_height` and full-image pixel coordinates. Preview the boxes on the same image (page 1 shown):
+
+`& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/create_validation_image.py') 1 fields.json images_dir/page_1.png boxes.png`
 
 ### B.5: Validate Bounding Boxes
 
 Before filling, check your bounding boxes for errors:
-`& $env:CODEX_PYTHON scripts/check_bounding_boxes.py fields.json`
+`& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/check_bounding_boxes.py') fields.json`
 
-This checks for intersecting bounding boxes and entry boxes that are too small for the font size. Fix any reported errors before filling.
+Stop on nonzero exit and fix the reported errors before filling.
 
 ---
 
@@ -269,24 +258,24 @@ Use this when structure extraction works for most fields but misses some element
 
 ## Step 2: Validate Before Filling
 
-**Always validate bounding boxes before filling:**
-`& $env:CODEX_PYTHON scripts/check_bounding_boxes.py fields.json`
+**Always validate bounding boxes before filling.** Exit 0 means no reported conflicts; 1 indicates usage or input failure; 2 indicates detected box errors. Stop on any nonzero exit.
+`& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/check_bounding_boxes.py') fields.json`
 
 This checks for:
 - Intersecting bounding boxes (which would cause overlapping text)
-- Entry boxes that are too small for the specified font size
+- Entry heights smaller than the numeric font size (a rough check only; pixels are not PDF points)
 
 Fix any reported errors in fields.json before proceeding.
 
 ## Step 3: Fill the Form
 
 The fill script auto-detects the coordinate system and handles conversion:
-`& $env:CODEX_PYTHON scripts/fill_pdf_form_with_annotations.py <input.pdf> fields.json <output.pdf>`
+`& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/fill_pdf_form_with_annotations.py') input.pdf fields.json output.pdf`
 
 ## Step 4: Verify Output
 
 Convert the filled PDF to images and verify text placement:
-`& $env:CODEX_PYTHON scripts/convert_pdf_to_images.py <output.pdf> <verify_images/>`
+`& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/convert_pdf_to_images.py') output.pdf verify_images`
 
 If text is mispositioned:
 - **Approach A**: Check that you're using PDF coordinates from form_structure.json with `pdf_width`/`pdf_height`

@@ -27,15 +27,14 @@ A `.pptx` is a ZIP archive of XML files. Choose your approach by task:
 
 ## Scripts
 
-Paths are relative to this skill's directory. Resolve them to absolute paths and invoke helpers with the portable interpreter from a validated package-local task workspace. Keep outputs and previews out of the skill installation.
+Set `$SkillDir` to this package's validated absolute `home/skills/pptx` directory. Invoke helpers with the portable interpreter from a validated package-local task workspace. Keep outputs and previews out of the skill installation.
 
 | Script | What it does |
 |---|---|
-| `scripts/thumbnail.py deck.pptx [prefix]` | Labeled grid of every slide, for picking template layouts. `.pptx` only. Pass `prefix` — it defaults to `thumbnails`, which overwrites the grids of any other deck done in the same directory |
-| `scripts/add_slide.py unpacked/ slide2.xml [--after slideN.xml]` | Duplicate a slide (or a `slideLayoutN.xml`) with all the package bookkeeping. Also takes a `.pptx` directly with `-o out.pptx` |
+| `scripts/thumbnail.py deck.pptx [prefix]` | Labeled grid for picking template layouts. Hidden slides may be placeholders. `.pptx` only. Pass `prefix` — it defaults to `thumbnails`, which overwrites the grids of any other deck done in the same directory |
+| `scripts/add_slide.py unpacked/ slide2.xml [--after slideN.xml]` | Duplicate a slide (or a `slideLayoutN.xml`) with all the package bookkeeping. Also takes a `.pptx` or `.potx` file directly; use `-o` with a new path and the same extension |
 | `scripts/clean.py unpacked/` | Delete slides, media, and rels no longer referenced. Run **after** `<p:sldIdLst>` is final |
 | `scripts/office/validate.py deck.pptx [--original src.pptx]` | Schema, relationship, content-type, chart and slide checks; each failure names its fix. Pass `--original` for any template-derived deck — it baselines the schema checks against the template, so the template's own XSD errors don't read as yours |
-| `scripts/office/soffice.py --headless --convert-to pdf deck.pptx` | Package-local LibreOffice wrapper with an isolated profile; requires an installed LibreOffice payload |
 
 ## Optional pptxgenjs authoring — gotchas
 
@@ -56,7 +55,7 @@ Use `pptxgenjs` only when it is available in the package-local Node environment 
 - **Default charts render bare** — no title, no data labels, dated palette. Set `showTitle` + `title`, `showValue: true` + `dataLabelPosition`, `chartColors: [...]` from your palette, and quiet the frame (`catAxisLabelColor`/`valAxisLabelColor`, `valGridLine: { color, size }`, `catGridLine: { style: "none" }`, `showLegend: false` for a single series).
 - **On a stacked bar or column chart, `dataLabelPosition` must be `ctr`, `inEnd`, or `inBase`.** `outEnd` **corrupts the file**.
 - **A combo series using `secondaryValAxis`/`secondaryCatAxis` needs both `valAxes` and `catAxes` on the chart options, two entries each.** Without them pptxgenjs writes axis *ids* it never declares, and PowerPoint **discards that chart** and reports the file as corrupt. Supplying only `valAxes` is not enough.
-- **After `writeFile()`, run `& $env:CODEX_PYTHON scripts/office/validate.py deck.pptx`.** It reports the two chart faults above and the slide-XML defects PowerPoint refuses, and names the fix for each. Fix them in your generator, not by hand-editing the packed XML.
+- **After `writeFile()`, run `& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/office/validate.py') deck.pptx`.** It reports the two chart faults above and the slide-XML defects PowerPoint refuses, and names the fix for each. Fix them in your generator, not by hand-editing the packed XML.
 - **Never reorder the children of `<p:presentation>`.** pptxgenjs writes `<p:notesMasterIdLst>` right after `<p:sldIdLst>` and points both masters at one theme part. PowerPoint reads that happily — move the element and the same deck becomes unopenable.
 - **Icons:** reuse template assets or available package-local images first. If the optional `react-icons`, `react`, `react-dom`, and `sharp` stack is already available, render SVG through `ReactDOMServer.renderToStaticMarkup`, rasterize at ≥256px, and insert via `addImage({ data: "image/png;base64," + buf.toString("base64") })`. Do not install an icon toolchain merely to decorate a slide.
 
@@ -71,13 +70,13 @@ When rendering dependencies are available, `scripts/thumbnail.py template.pptx <
 The thumbnail helper accepts `.pptx` only. For a `.potx` template, preserve the original and create a proper presentation copy with the correct main-part content type, or use a supported template-aware converter. Renaming the extension alone is not conversion.
 
 ```powershell
-& $env:CODEX_PYTHON scripts/office/safe_ooxml.py unpack deck.pptx unpacked/
-& $env:CODEX_PYTHON scripts/add_slide.py unpacked/ slide2.xml --after slide2.xml   # duplicate a slide (or slideLayoutN.xml); prints the new slide's path
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/office/safe_ooxml.py') unpack deck.pptx unpacked/
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/add_slide.py') unpacked/ slide2.xml --after slide2.xml   # duplicate a slide (or slideLayoutN.xml); prints the new slide's path
 # reorder / delete slides = edit <p:sldIdLst> in ppt/presentation.xml
-& $env:CODEX_PYTHON scripts/clean.py unpacked/                                     # after deletions: removes orphaned slides, media, rels
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/clean.py') unpacked/                                     # after deletions: removes orphaned slides, media, rels
 # edit slide content in ppt/slides/slideN.xml
-& $env:CODEX_PYTHON scripts/office/safe_ooxml.py pack unpacked/ out.pptx
-& $env:CODEX_PYTHON scripts/office/validate.py out.pptx --original deck.pptx
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/office/safe_ooxml.py') pack unpacked/ out.pptx
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/office/validate.py') out.pptx --original deck.pptx
 ```
 
 Do not replace `safe_ooxml.py` with raw `unzip`, `Expand-Archive`, `zipfile.extractall`, or `zip`; external OOXML is untrusted and must pass the archive safety checks before extraction.
@@ -189,8 +188,8 @@ Read the saved output with `python-pptx` and relevant OOXML parts; an available 
 ### File QA (required)
 
 ```powershell
-& $env:CODEX_PYTHON scripts/office/validate.py output.pptx                      # built from scratch
-& $env:CODEX_PYTHON scripts/office/validate.py output.pptx --original src.pptx  # built from a template
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/office/validate.py') output.pptx                      # built from scratch
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/office/validate.py') output.pptx --original src.pptx  # built from a template
 ```
 
 **If the deck came from a template, always pass `--original`.** A template may itself
@@ -206,7 +205,7 @@ findings as well, fix generator defects at the source, and rebuild.
 
 ### Visual QA
 
-When package-local rendering dependencies are available, convert the slides to images (see [Converting to Images](#converting-to-images)) and inspect every slide. If dependencies are missing or rendering fails, report visual QA as not performed; never claim that XML inspection or a template's old preview is a render of the new deck. User-visible defects to look for:
+Inspect every slide with a supported package-local renderer when available. [Preview grids](#preview-grids) help with layout but do not replace full-resolution inspection. If dependencies are missing or rendering fails, report visual QA as not performed; never claim that XML inspection or a template's old preview is a render of the new deck. User-visible defects to look for:
 
 - **Text overflow or text cut off at a box or slide boundary — check this first.** Font substitution makes target rendering uncertain even when a preview fits; identify that limitation.
 - Overlapping elements (text through shapes, lines through words, stacked elements)
@@ -221,23 +220,17 @@ When package-local rendering dependencies are available, convert the slides to i
 - Text boxes too narrow causing excessive wrapping
 - Leftover placeholder content
 
-## Converting to Images
+## Preview grids
 
-Use a fresh, validated task-owned preview directory for each render so stale pages cannot enter QA:
+For a `.pptx` working copy, this helper requires package-local LibreOffice and Poppler. Use a fresh validated task-owned `$PreviewDir` and an absolute `$OutputPath` to the deck:
 
 ```powershell
-# These variables are validated package-local paths; $Poppler is pdftoppm.exe.
-& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/office/soffice.py') --headless --convert-to pdf --outdir $PreviewDir $OutputPath
-if ($LASTEXITCODE -ne 0) { throw 'Slide preview conversion failed' }
-$PreviewPdf = Join-Path $PreviewDir ([IO.Path]::GetFileNameWithoutExtension($OutputPath) + '.pdf')
-& $Poppler -jpeg -r 150 $PreviewPdf (Join-Path $PreviewDir 'slide')
-if ($LASTEXITCODE -ne 0) { throw 'Slide preview rasterization failed' }
-Get-ChildItem -LiteralPath $PreviewDir -Filter 'slide-*.jpg' | Select-Object -ExpandProperty FullName
+$Prefix = Join-Path $PreviewDir 'slides'
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/thumbnail.py') $OutputPath $Prefix
+if ($LASTEXITCODE -ne 0) { throw 'Slide grid generation failed' }
 ```
 
-**Pass the absolute paths printed above directly to the view tool.** `pdftoppm` zero-pads based on page count: `slide-1.jpg` for decks under 10 pages, `slide-01.jpg` for 10-99, `slide-001.jpg` for 100+.
-
-**After fixes, regenerate the PDF and images from the edited `.pptx`.** Clean up only previews created by this task, within its validated directory.
+Inspect the printed JPEG paths (`slides.jpg` or `slides-1.jpg`, `slides-2.jpg`, …). Regenerate after edits. The LibreOffice helper is internal only; a grid does not provide individual full-size slides. Report any full-resolution checks not performed.
 
 ## Dependencies
 

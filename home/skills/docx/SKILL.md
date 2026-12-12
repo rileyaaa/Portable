@@ -15,7 +15,7 @@ license: Proprietary. LICENSE.txt has complete terms
 - Start only for an explicit Word task. Loading this skill or finding a document does not trigger dependency probes, application startup, downloads, or processing.
 - Reading or reviewing does not authorize rewriting the source, accepting revisions, running macros, or following external links. Create and edit in a task-local working copy; preserve the original unless replacement was requested.
 - Use only dependencies needed for the requested operation. Existing environment setup is not proof that an optional renderer or converter is installed. No automatic installation.
-- Script paths below are relative to this skill's directory. Resolve them to absolute paths and invoke them from a validated package-local task workspace; do not write deliverables or previews into the skill installation.
+- Set `$SkillDir` to this package's validated absolute `home/skills/docx` directory. Invoke helpers from a validated package-local task workspace; do not write deliverables or previews into the skill installation.
 
 A `.docx` is a ZIP archive of XML files. Choose your approach by task:
 
@@ -51,40 +51,35 @@ Use `docx` only when it is available in the package-local Node environment and a
 
 ## Verify the output
 
-Check content and structure after writing a `.docx`, including requested changes, preserved template elements, missing images, and leftover placeholders. Run the bundled validator for OOXML edits. When package-local LibreOffice and Poppler are available, render and inspect every page. Use a fresh, validated task-owned preview directory so old images cannot be mistaken for the new output:
+Check the requested changes, template elements, images, and leftover placeholders. For OOXML edits, validate the output. Here `$OutputPath` is the package-local working output; add `--original` with the original path for a template comparison.
 
 ```powershell
-# These variables are validated package-local paths; $Poppler is pdftoppm.exe.
-& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/office/soffice.py') --headless --convert-to pdf --outdir $PreviewDir $OutputPath
-if ($LASTEXITCODE -ne 0) { throw 'Word preview conversion failed' }
-$PreviewPdf = Join-Path $PreviewDir ([IO.Path]::GetFileNameWithoutExtension($OutputPath) + '.pdf')
-& $Poppler -jpeg -r 120 $PreviewPdf (Join-Path $PreviewDir 'page')
-if ($LASTEXITCODE -ne 0) { throw 'Word preview rasterization failed' }
-Get-ChildItem -LiteralPath $PreviewDir -Filter 'page-*.jpg' | Select-Object -ExpandProperty FullName
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/office/validate.py') $OutputPath
+if ($LASTEXITCODE -ne 0) { throw 'Word structure check failed' }
 ```
 
-Open the images and inspect pagination, clipping, tables, headers/footers, fonts, and spacing; repair defects and regenerate the previews. `pdftoppm` zero-pads page numbers to the width of the page count (`page-01.jpg`…`page-12.jpg`). If rendering dependencies are missing or conversion fails, report visual QA as not performed and state which structural/content checks actually ran. Never describe XML inspection as a rendered preview.
+This is a structural check, not a page render. The bundled LibreOffice helper is internal only; there is no general Word preview command in this skill. If a supported package-local renderer is available, use a fresh task-owned directory and inspect every page for clipping, pagination, tables, headers, fonts and spacing. Otherwise report visual QA as not performed.
 
 ## Editing existing documents
 
-Legacy `.doc` files must be converted first: `& $env:CODEX_PYTHON scripts/office/soffice.py --headless --convert-to docx file.doc`.
+For a legacy `.doc`, obtain a converted `.docx` first. If no supported package-local converter is available, request a `.docx` copy. Renaming the file is not conversion.
 
 ```powershell
-& $env:CODEX_PYTHON scripts/office/safe_ooxml.py unpack doc.docx unpacked/
-& $env:CODEX_PYTHON scripts/merge_runs.py unpacked/   # coalesce fragmented runs so text is findable
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/office/safe_ooxml.py') unpack doc.docx unpacked/
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/merge_runs.py') unpacked/   # coalesce fragmented runs so text is findable
 # edit unpacked/word/document.xml in place — do NOT reformat or pretty-print
-& $env:CODEX_PYTHON scripts/office/safe_ooxml.py pack unpacked/ out.docx
-& $env:CODEX_PYTHON scripts/office/validate.py out.docx --original doc.docx   # XSD checks; --auto-repair fixes common issues
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/office/safe_ooxml.py') pack unpacked/ out.docx
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/office/validate.py') out.docx --original doc.docx   # XSD checks; --auto-repair fixes common issues
 # redlining? add --author "<the name you redlined under>" to check every edit is tracked
 ```
 
 Do not replace `safe_ooxml.py` with raw `unzip`, `Expand-Archive`, `zipfile.extractall`, or `zip`: external OOXML is untrusted, and the helper rejects traversal, Windows ADS/reserved names, symlinks/junctions, Unicode/case collisions, and oversized/compression-bomb entries before extraction.
 
-Word splits text across many `<w:r>` runs (revision ids, spell-check markers), so a phrase you can see in the document often doesn't exist as a contiguous string in the XML. `merge_runs.py` merges adjacent identically-formatted runs in `word/document.xml` without changing content or rendering; it also accepts a `.docx` directly (`& $env:CODEX_PYTHON scripts/merge_runs.py doc.docx -o merged.docx`).
+Word splits text across many `<w:r>` runs (revision ids, spell-check markers), so a phrase you can see in the document often doesn't exist as a contiguous string in the XML. `merge_runs.py` merges adjacent identically-formatted runs in `word/document.xml` without changing content or rendering; it also accepts a `.docx` directly (`& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/merge_runs.py') doc.docx -o merged.docx`).
 
 **Tracked changes:** when redlining, validate with `--author "<the name you redlined under>"` (needs `--original`) — it reports any text you changed without a `<w:ins>`/`<w:del>` around it, which is easy to do by accident and invisible in the accepted view. Wrap runs in `<w:ins>`/`<w:del>` with `w:id`, `w:author`, `w:date` attributes. Inside `<w:del>`, the text element is `<w:delText>`, not `<w:t>`. A deleted paragraph mark (`<w:pPr><w:rPr><w:del w:id=".." w:author=".." w:date=".."/></w:rPr></w:pPr>`) means "merge this paragraph into the next" — so deleting a paragraph outright is that plus a `<w:del>` around every run. The `<w:del/>` must come before the rPr's other children; their order is schema-enforced.
 
-To produce a clean copy with all tracked changes accepted: `& $env:CODEX_PYTHON scripts/accept_changes.py in.docx out.docx`.
+Only when revision acceptance is requested and package-local LibreOffice is available, create a separate clean copy: `& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/accept_changes.py') in.docx out.docx`.
 
 Accepting a deleted paragraph mark should join that paragraph to the one below it, so a paragraph whose runs are *all* deleted vanishes. Word does this; `accept_changes.py` and `pandoc --track-changes=accept` don't always. Both fail the same way — they strip the deleted text but leave the emptied paragraph behind, which reads as a stray empty bullet when it was auto-numbered:
 
@@ -99,11 +94,11 @@ Comments require six cross-linked files. Use the helper — directory mode when 
 
 ```powershell
 # Against an already-unpacked directory (preferred when also placing markers)
-& $env:CODEX_PYTHON scripts/comment.py unpacked/ "Fees & expenses cap is too low"
-& $env:CODEX_PYTHON scripts/comment.py unpacked/ "Agreed" --parent 0
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/comment.py') unpacked/ "Fees & expenses cap is too low"
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/comment.py') unpacked/ "Agreed" --parent 0
 
 # Against a .docx directly
-& $env:CODEX_PYTHON scripts/comment.py contract.docx "This cap is too low" -o annotated.docx
+& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/comment.py') contract.docx "This cap is too low" -o annotated.docx
 ```
 
 The script writes `comments.xml`, `commentsExtended.xml`, `commentsIds.xml`, `commentsExtensible.xml`, the relationships, and the content-type overrides. Comment IDs are auto-assigned. It then prints the `<w:commentRangeStart>`/`<w:commentRangeEnd>`/`<w:commentReference>` snippet to add to `word/document.xml` so the comment anchors to specific text — until you place those markers, the comment exists but is not visible.
