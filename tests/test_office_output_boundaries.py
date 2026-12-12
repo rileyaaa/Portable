@@ -168,6 +168,111 @@ class OfficeOutputBoundaryTests(unittest.TestCase):
         verify(output)
         self.assertEqual(source.read_bytes(), original)
 
+    def test_docx_first_comment_creates_relationships_once(self):
+        import io
+        spec = importlib.util.spec_from_file_location(
+            "defusedxml", ROOT / "tool/python/Lib/site-packages/defusedxml/__init__.py")
+        xml = importlib.util.module_from_spec(spec)
+        script = ROOT / "home/skills/docx/scripts/comment.py"
+        entry = importlib.util.spec_from_file_location("comment_fixture", script)
+        comments = importlib.util.module_from_spec(entry)
+        with mock.patch.dict(sys.modules, {"defusedxml": xml, "office.helpers": self.helpers}), \
+                mock.patch.object(sys, "dont_write_bytecode", True):
+            for name in tuple(sys.modules):
+                if name.startswith("defusedxml."):
+                    del sys.modules[name]
+            spec.loader.exec_module(xml)
+            entry.loader.exec_module(comments)
+
+        source = self.package / "base.docx"
+        output = self.package / "annotated.docx"
+        with ZipFile(source, "w") as archive:
+            write_docx_inventory(archive)
+            archive.writestr("word/document.xml",
+                             '<w:document xmlns:w="http://schemas.openxmlformats.org/'
+                             'wordprocessingml/2006/main"><w:body><w:p/></w:body></w:document>')
+        original = source.read_bytes()
+        output.write_bytes(b"previous")
+
+        def invoke(*args):
+            with mock.patch.object(sys, "argv", [str(script), *map(str, args)]), \
+                    mock.patch.object(sys, "stdout", io.StringIO()), \
+                    mock.patch.object(sys, "stderr", io.StringIO()):
+                comments.main()
+
+        rels = "word/_rels/document.xml.rels"
+        with mock.patch.object(comments, "_ensure_comment_relationships", side_effect=OSError("fixture")):
+            for args in ((source, "note"), (source, "note", "-o", output)):
+                with self.assertRaises(SystemExit) as error:
+                    invoke(*args)
+                self.assertEqual(error.exception.code, 1)
+                self.assertEqual((source.read_bytes(), output.read_bytes()), (original, b"previous"))
+
+        bad = self.package / "incomplete.docx"
+        with ZipFile(source) as src, ZipFile(bad, "w") as dst:
+            for name in src.namelist():
+                dst.writestr(name, src.read(name))
+            dst.writestr(rels, '<Relationships xmlns="http://schemas.openxmlformats.org/package/'
+                         '2006/relationships"><Relationship Id="rId5" Target="" '
+                         f'Type="{comments._COMMENT_RELS[0][0]}"/></Relationships>')
+        unchanged = bad.read_bytes()
+        for args in ((bad, "note"), (bad, "note", "-o", output)):
+            with self.assertRaises(SystemExit) as error:
+                invoke(*args)
+            self.assertEqual(error.exception.code, 1)
+            self.assertEqual((bad.read_bytes(), output.read_bytes()), (unchanged, b"previous"))
+
+        invoke(source, "first", "-o", output)
+        with ZipFile(output) as archive:
+            initial = archive.read(rels)
+        invoke(output, "reply", "--parent", "0")
+        with ZipFile(output) as archive:
+            self.assertEqual(archive.read(rels), initial)
+            self.assertEqual(len(ElementTree.fromstring(archive.read("word/comments.xml"))), 2)
+        self.assertEqual(source.read_bytes(), original)
+        root = ElementTree.fromstring(initial)
+        ns = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+        self.assertEqual(root.tag, ns + "Relationships")
+        self.assertEqual([(r.get("Id"), r.get("Type"), r.get("Target"))
+                          for r in root.findall(ns + "Relationship")],
+                         [(f"rId{i}", kind, target)
+                          for i, (kind, target) in enumerate(comments._COMMENT_RELS, 1)])
+
+        # The existing root relationship can have its own explicit content
+        # type. A generic .rels default must not govern the new document part.
+        generic = self.package / "generic.docx"
+        ct = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+        rel_mime = "application/vnd.openxmlformats-package.relationships+xml"
+        with ZipFile(source) as src, ZipFile(generic, "w") as dst:
+            types = ElementTree.fromstring(src.read("[Content_Types].xml"))
+            types.find(ct + "Default").set("ContentType", "application/octet-stream")
+            ElementTree.SubElement(types, ct + "Override",
+                                   PartName="/_rels/.rels", ContentType=rel_mime)
+            dst.writestr("[Content_Types].xml", ElementTree.tostring(types))
+            for name in ("_rels/.rels", "word/document.xml"):
+                dst.writestr(name, src.read(name))
+        invoke(generic, "note")
+        with ZipFile(generic) as archive:
+            types = ElementTree.fromstring(archive.read("[Content_Types].xml"))
+        self.assertEqual(types.find(ct + "Default").get("ContentType"), "application/octet-stream")
+        for part in ("/_rels/.rels", "/" + rels):
+            self.assertEqual([o.get("ContentType") for o in types.findall(ct + "Override")
+                              if o.get("PartName") == part], [rel_mime])
+
+        # An existing override is still authoritative when its part URI differs in case.
+        upper = self.package / "upper.docx"
+        for item in types.findall(ct + "Override"):
+            if item.get("PartName") == "/" + rels:
+                item.set("PartName", "/" + rels.upper())
+        with ZipFile(generic) as src, ZipFile(upper, "w") as dst:
+            dst.writestr("[Content_Types].xml", ElementTree.tostring(types))
+            for name in src.namelist():
+                if name != "[Content_Types].xml":
+                    dst.writestr(name, src.read(name))
+        invoke(upper, "second")
+        with ZipFile(upper) as archive:
+            self.assertEqual(archive.read("[Content_Types].xml"), ElementTree.tostring(types))
+
     def test_excel_counts_cell_error_type_not_error_like_text(self):
         try:
             from openpyxl import Workbook

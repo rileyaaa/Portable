@@ -35,6 +35,12 @@ import defusedxml.minidom
 from xml.parsers.expat import ExpatError
 from xml.sax.saxutils import escape as xml_escape
 
+
+if sys.flags.isolated:
+    if __name__ == "__main__":
+        from _portable_skill import bind
+        bind(__file__)
+
 from office.helpers import ensure_portable_tree_no_reparse, opc_target, portable_temp_dir, resolve_portable_path, rezip as _rezip, safe_extract as _safe_extract
 
 TEMPLATE_DIR = Path(__file__).parent / "templates"
@@ -132,10 +138,9 @@ def _next_comment_id(comments_path: Path) -> int:
     return (max(ids) + 1) if ids else 0
 
 
-def _get_next_rid(rels_path: Path) -> int:
-    dom = defusedxml.minidom.parseString(rels_path.read_text(encoding="utf-8"))
+def _get_next_rid(relationships) -> int:
     max_rid = 0
-    for rel in dom.getElementsByTagName("Relationship"):
+    for rel in relationships:
         rid = rel.getAttribute("Id")
         if rid and rid.startswith("rId"):
             try:
@@ -177,28 +182,35 @@ _COMMENT_OVERRIDES = [
 
 def _ensure_comment_relationships(unpacked_dir: Path) -> None:
     rels_path = unpacked_dir / "word" / "_rels" / "document.xml.rels"
-    if not rels_path.exists():
-        return
-    dom = defusedxml.minidom.parseString(rels_path.read_text(encoding="utf-8"))
+    ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    create = not rels_path.exists()
+    # A document with no outgoing relationships has no relationships part yet.
+    xml = f'<Relationships xmlns="{ns}"/>' if create else rels_path.read_bytes()
+    dom = defusedxml.minidom.parseString(xml)
     root = dom.documentElement
-    comment_types = {rel_type for rel_type, _ in _COMMENT_RELS}
+    if (root.namespaceURI, root.localName) != (ns, "Relationships"):
+        raise ValueError("Invalid document relationships")
+    prefix = f"{root.prefix}:" if root.prefix else ""
+    relationships = root.getElementsByTagNameNS(ns, "Relationship")
+    targets = dict(_COMMENT_RELS)
     existing = set()
-    for rel in dom.getElementsByTagName("Relationship"):
-        if rel.getAttribute("Type") not in comment_types:
+    for rel in relationships:
+        kind = rel.getAttribute("Type")
+        if kind not in targets:
             continue
-        part = opc_target(
-            rel.getAttribute("Target"),
-            "word/document.xml",
-            rel.getAttribute("TargetMode"),
-        )
-        if part is not None:
-            existing.add(part)
-    next_rid = _get_next_rid(rels_path)
+        mode = rel.getAttribute("TargetMode")
+        part = opc_target(rel.getAttribute("Target"), "word/document.xml", mode)
+        expected = opc_target(targets[kind], "word/document.xml")
+        if (mode not in ("", "Internal") or part != expected or not rel.getAttribute("Id")
+                or part in existing):
+            raise ValueError("Invalid or unsupported comment relationship")
+        existing.add(part)
+    next_rid = _get_next_rid(relationships)
     changed = False
     for rel_type, target in _COMMENT_RELS:
         if opc_target(target, "word/document.xml") in existing:
             continue
-        rel = dom.createElement("Relationship")
+        rel = dom.createElementNS(ns, prefix + "Relationship")
         rel.setAttribute("Id", f"rId{next_rid}")
         rel.setAttribute("Type", rel_type)
         rel.setAttribute("Target", target)
@@ -206,24 +218,35 @@ def _ensure_comment_relationships(unpacked_dir: Path) -> None:
         next_rid += 1
         changed = True
     if changed:
-        rels_path.write_bytes(dom.toxml(encoding="UTF-8"))
+        data = dom.toxml(encoding="UTF-8")
+        if create:
+            rels_path.parent.mkdir(exist_ok=True)
+            with rels_path.open("xb") as output:
+                output.write(data)
+        else:
+            rels_path.write_bytes(data)
 
 
 def _ensure_comment_content_types(unpacked_dir: Path) -> None:
     ct_path = unpacked_dir / "[Content_Types].xml"
-    if not ct_path.exists():
-        return
-    dom = defusedxml.minidom.parseString(ct_path.read_text(encoding="utf-8"))
+    ns = "http://schemas.openxmlformats.org/package/2006/content-types"
+    dom = defusedxml.minidom.parseString(ct_path.read_bytes())
     root = dom.documentElement
-    existing = {
-        o.getAttribute("PartName")
-        for o in dom.getElementsByTagName("Override")
-    }
+    if (root.namespaceURI, root.localName) != (ns, "Types"):
+        raise ValueError("Invalid DOCX content types")
+    prefix = f"{root.prefix}:" if root.prefix else ""
+    existing = {o.getAttribute("PartName").lower() for o in root.getElementsByTagNameNS(ns, "Override")}
+    required = list(_COMMENT_OVERRIDES)
+    if not any(o.getAttribute("Extension").lower() == "rels"
+               and o.getAttribute("ContentType").lower() == "application/vnd.openxmlformats-package.relationships+xml"
+               for o in root.getElementsByTagNameNS(ns, "Default")):
+        required.append(("/word/_rels/document.xml.rels",
+                         "application/vnd.openxmlformats-package.relationships+xml"))
     changed = False
-    for part_name, content_type in _COMMENT_OVERRIDES:
-        if part_name in existing:
+    for part_name, content_type in required:
+        if part_name.lower() in existing:
             continue
-        override = dom.createElement("Override")
+        override = dom.createElementNS(ns, prefix + "Override")
         override.setAttribute("PartName", part_name)
         override.setAttribute("ContentType", content_type)
         root.appendChild(override)  
@@ -247,8 +270,9 @@ def add_comment(
     author = xml_escape(author, {'"': "&quot;"})
     initials = xml_escape(initials, {'"': "&quot;"})
     word = unpacked_dir / "word"
-    if not word.exists():
-        raise FileNotFoundError(f"{word} not found (not an unpacked .docx?)")
+    for part in ("word/document.xml", "[Content_Types].xml", "_rels/.rels"):
+        if not (unpacked_dir / part).is_file():
+            raise FileNotFoundError(f"Missing DOCX part: {part}")
 
     comments = word / "comments.xml"
     if comment_id is None:
@@ -263,10 +287,10 @@ def add_comment(
     para_id, durable_id = _generate_hex_id(), _generate_hex_id()
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    if not comments.exists():
-        shutil.copy(TEMPLATE_DIR / "comments.xml", comments)
     _ensure_comment_relationships(unpacked_dir)
     _ensure_comment_content_types(unpacked_dir)
+    if not comments.exists():
+        shutil.copy(TEMPLATE_DIR / "comments.xml", comments)
     _append_xml(
         comments,
         "w:comments",
@@ -359,7 +383,7 @@ def main() -> None:
         else:
             print(f"Error: {src} is neither a directory nor a .docx/.dotx file", file=sys.stderr)
             sys.exit(1)
-    except (FileNotFoundError, RuntimeError, ValueError, zipfile.BadZipFile, ExpatError) as e:
+    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile, ExpatError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 

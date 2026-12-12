@@ -11,7 +11,11 @@ _PDF = {
     "create_validation_image.py", "extract_form_field_info.py", "extract_form_structure.py",
     "fill_fillable_fields.py", "fill_pdf_form_with_annotations.py",
 }
-_OFFICE = {"pptx": {"add_slide.py", "clean.py", "thumbnail.py"}, "xlsx": {"recalc.py"}}
+_OFFICE = {
+    "docx": {"accept_changes.py", "comment.py", "merge_runs.py"},
+    "pptx": {"add_slide.py", "clean.py", "thumbnail.py"},
+    "xlsx": {"recalc.py"},
+}
 
 
 def _checked(path):
@@ -41,7 +45,7 @@ def _dependencies(root, script):
         if len(relative) == 3 and script.name in _OFFICE[skill]:
             directory = script.parent / "office"
             files = {"office.helpers": directory / "helpers" / "__init__.py"}
-            if script.name in {"thumbnail.py", "recalc.py"}:
+            if script.name in {"accept_changes.py", "thumbnail.py", "recalc.py"}:
                 files["office.soffice"] = directory / "soffice.py"
             return files
     raise RuntimeError("Unexpected skill entry point")

@@ -9,6 +9,7 @@ import unittest
 ROOT = Path(__file__).absolute().parents[1]
 PYTHON = ROOT / "tool/python/python.exe"
 ENTRIES = {
+    "docx": ("accept_changes.py", "comment.py", "merge_runs.py", "office/safe_ooxml.py"),
     "pdf": (
         "check_bounding_boxes.py", "check_fillable_fields.py", "convert_pdf_to_images.py",
         "create_validation_image.py", "extract_form_field_info.py", "extract_form_structure.py",

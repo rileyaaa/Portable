@@ -32,6 +32,12 @@ from pathlib import Path
 
 import defusedxml.minidom
 
+
+if sys.flags.isolated:
+    if __name__ == "__main__":
+        from _portable_skill import bind
+        bind(__file__)
+
 from office.helpers import XML_SPACE, ensure_portable_tree_no_reparse, portable_temp_dir, rendered_text, resolve_portable_path, rezip, safe_extract
 
 WORDML_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"

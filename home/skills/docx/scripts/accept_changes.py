@@ -8,9 +8,16 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
+
+
+if sys.flags.isolated:
+    if __name__ == "__main__":
+        from _portable_skill import bind
+        bind(__file__)
 
 from office.helpers import opc_target, portable_temporary_directory, resolve_portable_path
 from office.soffice import get_soffice_env, get_soffice_executable
