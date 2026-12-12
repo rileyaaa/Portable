@@ -33,10 +33,9 @@ $env:CODEX_STARTUP_INTERACTIVE = "true"
 $env:CODEX_AUTH_MODE = "menu"
 
 # 官方账号登录方式（认证模式 browser / auth-browser.json 名称保持兼容）：
-# device_auth = 仅支持设备码；账号须启用设备码登录，不自动打开宿主浏览器，失败不自动回退。
-# 旧的 system_browser 配置会被拒绝，请从 env.local.ps1 移除。
-# 不支持设备码时可改用账号 JSON 导入。
-$env:CODEX_BROWSER_LOGIN_FLOW = "device_auth"
+# manual_url = 显示官方完整授权网址，在本机自行选择浏览器打开，等待官方本地回调。
+# device_auth = 显式使用官方设备码（账号须启用设备码）。两种方式共用原有凭证快照。
+$env:CODEX_BROWSER_LOGIN_FLOW = "manual_url"
 
 # 是否允许 Codex 执行的 shell 命令访问网络。
 # 注意：这里限制的是 Codex 调用的本地命令，不影响 Codex 自己访问你的 API 接口。

@@ -10,11 +10,11 @@
 #      维护模式才显式开放整个便携包。包外写入仍由 Codex 权限策略决定。
 #
 # 日常使用：
-#   双击 启动Codex.bat
+#   双击 启动AI.bat
 #
 # 命令行使用（严格便携推荐仍从 BAT 进入，以便在 PowerShell 启动前重定向环境）：
-#   .\启动Codex.bat
-#   .\启动Codex.bat exec "检查当前项目"
+#   .\启动AI.bat
+#   .\启动AI.bat exec "检查当前项目"
 # 直接 powershell -File .\run-codex.ps1 虽能运行，但 PowerShell 启动阶段可能先使用宿主用户缓存。
 # ============================================================
 
@@ -47,25 +47,33 @@ function Find-CodexPortableRoot {
 
 function Get-CodexBrowserLoginFlow {
     param([string]$Value)
-    if ([string]::IsNullOrWhiteSpace($Value)) { return 'device_auth' }
+    if ([string]::IsNullOrWhiteSpace($Value)) { return 'manual_url' }
     $flow = $Value.Trim().ToLowerInvariant()
-    if ($flow -eq 'system_browser') {
-        throw '严格便携模式不允许 system_browser。请移除该配置，改用 device_auth 或账号 JSON；不会打开宿主浏览器。'
+    if ($flow -notin @('manual_url','device_auth')) {
+        throw 'CODEX_BROWSER_LOGIN_FLOW 仅支持 manual_url 或 device_auth。'
     }
-    if ($flow -ne 'device_auth') {
-        throw '严格便携模式的 CODEX_BROWSER_LOGIN_FLOW 仅支持 device_auth。'
-    }
-    return 'device_auth'
+    return $flow
+}
+
+function Invoke-CodexManualLogin {
+    $python = Join-Path $Root 'tool\python\python.exe'
+    $helper = Join-Path $Root 'tool\codex-manual-login.py'
+    Assert-PortableRegularInputFile 'manual login Python' $python
+    Assert-PortableRegularInputFile 'manual login helper' $helper
+    # Use the same pinned binary, child environment and kill-on-close job as the TUI.
+    $psi = New-CodexChildStartInfo -LaunchArgs @('-I','-B',$helper,$CodexExe)
+    $psi.FileName = $python
+    Import-CodexProcessSupervisor
+    return (Invoke-PortableProcess -StartInfo $psi -PackageRoot $Root -TimeoutMs 0).ExitCode
 }
 
 function Invoke-CodexOfficialAccountLogin {
     param([string]$Flow)
-    # Defense in depth: validate even when called outside launcher setup.
-    [void](Get-CodexBrowserLoginFlow -Value $Flow)
-    Write-Host '正在启动 Codex 官方设备码登录，请按终端提示在你选择的设备/浏览器完成授权。' -ForegroundColor Cyan
-    Write-Host '账号须启用设备码登录；本包不会自动打开浏览器，失败也不会回退到系统浏览器。' -ForegroundColor Yellow
-    # The only interactive official-account child command permitted here.
-    return (Invoke-CodexChildInteractive -LaunchArgs @('login', '--device-auth'))
+    if ((Get-CodexBrowserLoginFlow -Value $Flow) -eq 'device_auth') {
+        Write-Host '请按终端提示，在你选择的设备或浏览器完成设备码授权。' -ForegroundColor Cyan
+        return (Invoke-CodexChildInteractive -LaunchArgs @('login', '--device-auth'))
+    }
+    return (Invoke-CodexManualLogin)
 }
 
 $Root = Find-CodexPortableRoot $LauncherDir
@@ -2098,8 +2106,15 @@ function Test-AndNormalizeCodexCliArgs {
                 continue
             }
             $script:CodexRootCommand = $rootCommand
-            if ($rootCommand -in @('tcp-tunnel','app','app-server','update','sandbox','debug','execpolicy','agents','remote-control','responses-api-proxy','stdio-to-uds','exec-server','mcp-server','features','login')) {
+            if ($rootCommand -in @('tcp-tunnel','app','app-server','update','sandbox','debug','execpolicy','agents','remote-control','responses-api-proxy','stdio-to-uds','exec-server','mcp-server','features')) {
                 Stop-UnsafeCodexCliArgument $arg '该 Codex 子命令具有安装/更新、直接沙箱调试、隐藏规则文件读取、共享 daemon、远程控制、服务端模式、非标准宿主 I/O、会修改由 env.ps1 管理的固定 feature 配置，或会绕过便携包受控登录流程，因此不从严格便携入口开放。官方账号登录请使用便携启动器的认证菜单。'
+            }
+            if ($rootCommand -eq 'login') {
+                # A managed login must never reach native bare login, which opens a browser.
+                if ($i -ne 0 -or $InputArgs.Count -gt 2 -or
+                    ($InputArgs.Count -eq 2 -and $InputArgs[1] -cnotin @('status','--device-auth'))) {
+                    Stop-UnsafeCodexCliArgument 'login' '支持 login、login status 或 login --device-auth。'
+                }
             }
             if ($rootCommand -eq 'logout') {
                 $logoutMode = $ConfiguredAuthMode
@@ -2173,6 +2188,26 @@ function Test-AndNormalizeCodexCliArgs {
 # Launcher-only privilege marker must never flow into codex.exe or tool children.
 Remove-Item Env:CODEX_PORTABLE_MAINTENANCE_LAUNCHER -ErrorAction SilentlyContinue
 $CodexLaunchArgs = Test-AndNormalizeCodexCliArgs -InputArgs $CodexLaunchArgs
+if ($script:CodexRootCommand -eq 'login') {
+    if (@($CodexLaunchArgs)[1] -ceq 'status') {
+        $statusMode = $ConfiguredAuthMode
+        if ($statusMode -in @('menu','last')) { $statusMode = $PreviousAuthMode }
+        $valid = switch ($statusMode) {
+            'browser' { -not (Test-CodexLogoutBlocked 'browser') -and (Test-CodexAuthFile $BrowserAuthPath -RequireChatGpt) }
+            'account_json' { -not (Test-CodexLogoutBlocked 'account_json') -and (Test-CodexAuthFile $AccountJsonAuthPath -RequireChatGpt) }
+            'api' { -not [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY) }
+            default { $false }
+        }
+        if ($valid) { Write-Host "本地已配置认证 ($statusMode)。"; exit 0 }
+        Write-Host '所选模式没有已保存的本地认证。'
+        exit 1
+    }
+    if ($PortableAuthExplicit -and $ConfiguredAuthMode -notin @('menu','browser','last')) {
+        Stop-UnsafeCodexCliArgument 'login' '此入口用于官方账号。API 与账号 JSON 请使用各自的认证入口。'
+    }
+    $ConfiguredAuthMode = 'browser'
+    if (@($CodexLaunchArgs)[1] -ceq '--device-auth') { $BrowserLoginFlow = 'device_auth' }
+}
 
 # ------------------------------------------------------------
 # 3.4 定位 codex.exe，并读取当前模型支持的思考档位
@@ -2400,8 +2435,11 @@ if ($ShowStartupMenu) {
     Write-Host "登录方式:" -ForegroundColor Cyan
     Write-Host "  1) API 登录(沿用 env.ps1)" -ForegroundColor Cyan
     Write-Host "  2) 账号 JSON 导入登录(login_json)" -ForegroundColor Cyan
-    Write-Host "  3) 官方账号登录(设备码)   [回车=默认: API]" -ForegroundColor Cyan
-    $LoginChoice = Read-Host "请选择登录方式 (1/2/3, 回车=API)"
+    $flowLabel = if ($BrowserLoginFlow -eq 'device_auth') { '已配置设备码' } else { '手动复制授权链接' }
+    Write-Host "  3) 官方账号登录（$flowLabel）   4) 官方设备码登录" -ForegroundColor Cyan
+    Write-Host "  0) 返回 AI 选择菜单" -ForegroundColor Cyan
+    $LoginChoice = Read-Host "请选择登录方式 (0/1/2/3/4, 回车=API)"
+    if ($LoginChoice.Trim() -eq '0') { exit 80 }
     if ($LoginChoice.Trim() -eq "2") {
         $UseAccountJsonLogin = $true
         $env:CODEX_ACCOUNT_JSON_AUTH = "true"
@@ -2514,7 +2552,8 @@ if ($ShowStartupMenu) {
         }
         Remove-Item "Env:OPENAI_API_KEY" -ErrorAction SilentlyContinue
         Write-Host ""
-    } elseif ($LoginChoice.Trim() -eq "3") {
+    } elseif ($LoginChoice.Trim() -in @('3','4')) {
+        if ($LoginChoice.Trim() -eq '4') { $BrowserLoginFlow = 'device_auth' }
         $UseBrowserLogin = $true
         $env:CODEX_PROVIDER_MODE = "official_chatgpt"
         $env:CODEX_ACCOUNT_JSON_AUTH = "false"
@@ -3759,13 +3798,20 @@ if ($UseBrowserLogin -and $BrowserLoginRequired) {
     $BrowserLoginExitCode = Invoke-CodexOfficialAccountLogin -Flow $BrowserLoginFlow
     if (($BrowserLoginExitCode -ne 0) -or -not (Test-CodexAuthFile $ActiveAuthPath -RequireChatGpt)) {
         Write-Host "官方账号登录未完成，未生成有效凭证：$ActiveAuthPath" -ForegroundColor Red
-        Write-Host '请确认账号已启用设备码登录，或改用账号 JSON；严格便携模式不会打开宿主浏览器。' -ForegroundColor Yellow
+        if ($BrowserLoginExitCode -eq 130) { exit 130 }
+        Write-Host '重新运行 login 可重试；如需设备码，可显式运行 login --device-auth。' -ForegroundColor Yellow
         exit 1
     }
     Copy-CodexAuthAtomic -Source $ActiveAuthPath -Destination $BrowserAuthPath -FreshLogin
     Clear-CodexLogoutBlockAfterFreshLogin 'browser'
     Complete-CodexAuthTransition
     Write-Host "官方账号登录凭证已独立保存：$BrowserAuthPath" -ForegroundColor Green
+}
+
+# A standalone managed login only restores or acquires the snapshot.
+if ($script:CodexRootCommand -eq 'login') {
+    Write-Host '官方账号凭证已就绪。' -ForegroundColor Green
+    exit 0
 }
 
 function Get-PortableInteractiveLaunchArgs {

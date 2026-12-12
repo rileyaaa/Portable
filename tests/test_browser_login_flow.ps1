@@ -48,6 +48,11 @@ function Invoke-CodexChildInteractive {
     return $script:LoginExitCode
 }
 
+function Invoke-CodexManualLogin {
+    $script:Attempts.Add([string[]]@('manual_url'))
+    return $script:LoginExitCode
+}
+
 function Reset-LoginStub {
     param([int]$ExitCode = 0)
     $script:Attempts = New-Object 'System.Collections.Generic.List[object]'
@@ -64,16 +69,23 @@ try {
         Assert-Equal 1 $Assignments.Count 'Expected one explicit package default'
         $env:CODEX_BROWSER_LOGIN_FLOW = 'system_browser'
         . ([scriptblock]::Create($Assignments[0].Extent.Text))
-        Assert-Equal 'device_auth' $env:CODEX_BROWSER_LOGIN_FLOW 'Package must explicitly default to device auth'
+        Assert-Equal 'manual_url' $env:CODEX_BROWSER_LOGIN_FLOW 'Package must explicitly default to manual URL'
     }
 
-    Test-Case 'Missing, empty and whitespace choices use device authentication' {
+    Test-Case 'Missing, empty and whitespace choices use manual URL' {
         foreach ($Value in @($null, '', '   ')) {
             Reset-LoginStub
             Assert-Equal 0 (Invoke-CodexOfficialAccountLogin -Flow $Value) 'Default login result'
             Assert-Equal 1 $script:Attempts.Count 'Only one login attempt is allowed'
-            Assert-Equal 'login|--device-auth' ($script:Attempts[0] -join '|') 'Default arguments'
+            Assert-Equal 'manual_url' ($script:Attempts[0] -join '|') 'Default login uses manual URL'
         }
+    }
+
+    Test-Case 'Failed manual attempt never falls back to device or browser' {
+        Reset-LoginStub -ExitCode 1
+        Assert-Equal 1 (Invoke-CodexOfficialAccountLogin ' MANUAL_URL ') 'Manual failure'
+        Assert-Equal 1 $script:Attempts.Count 'Failed manual login must have one attempt'
+        Assert-Equal 'manual_url' ($script:Attempts[0] -join '|') 'Manual flow only'
     }
 
     Test-Case 'Explicit device authentication is normalized and retained' {
