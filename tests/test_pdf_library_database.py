@@ -287,6 +287,75 @@ class PdfLibraryDatabaseTests(unittest.TestCase):
              mock.patch.object(self.module, '_render_document', side_effect=render):
             return self.module.build_library(source, self.library, prune=prune)
 
+    def _ocr_build(self, source, language, status, *, ocr='all', prune=False):
+        page = dict(page=1, markdown=f'## PDF 第 1 页\n\n{language} {status}\n',
+                    text_total=1, text_matched=1, code_total=0, code_matched=0,
+                    ocr_status=status, ocr_reason='synthetic', images=1, supplement_lines=0)
+        versions = (SimpleNamespace(VersionBind='fixture'), SimpleNamespace(__version__='fixture'))
+        with mock.patch.object(self.module, '_dependencies', return_value=versions), \
+             mock.patch.object(self.module, '_render_document', return_value=[page]):
+            return self.module.build_library(source, self.library, ocr=ocr, language=language, prune=prune)
+
+    def test_retained_ocr_cannot_pass_a_later_strict_check(self):
+        source, pdf = self._synthetic_pdf()
+        self.assertTrue(self._ocr_build(source, 'eng', 'processed')['strict_ok'])
+        output = self.library / 'manuals/synthetic.md'
+        original = output.read_bytes()
+        destination = self.library.parent / 'held.zip'
+        for failure in ('missing', 'failed'):
+            result = self._ocr_build(pdf, 'eng+chi_sim', failure)
+            self.assertFalse(result['strict_ok'])
+            self.assertEqual(output.read_bytes(), original)
+            self.assertIn('显示保留的旧记录', (self.library / 'OCR.md').read_text('utf-8'))
+            before = self.database.read_bytes()
+            for command, args, expected in (
+                ('verify', [], 0),
+                ('verify', ['--strict'], 2),
+                ('export', ['--strict', '--output', str(destination)], 2),
+            ):
+                with mock.patch.object(sys, 'stdout', io.StringIO()) as out, \
+                     mock.patch.object(sys, 'stderr', io.StringIO()) as err, \
+                     mock.patch.object(self.module, 'export_library') as export:
+                    code = self.module.main([command, '--library', str(self.library), *args])
+                    self.assertEqual(code, expected, err.getvalue())
+                    audit = json.loads(out.getvalue())
+                    self.assertFalse(audit['strict_ok'])
+                    self.assertEqual(audit['retained_ocr_documents'], 1)
+                    export.assert_not_called()
+            self.assertFalse(destination.exists())
+            self.assertEqual(self.database.read_bytes(), before)
+        self.assertTrue(self._ocr_build(pdf, 'eng+chi_sim', 'processed')['strict_ok'])
+        self.assertTrue(self.module.verify_library(self.library)['strict_ok'])
+        self.assertIn('eng+chi_sim processed', output.read_text('utf-8'))
+
+    def test_retained_ocr_is_per_document_and_retried_even_with_the_old_signature(self):
+        source, pdf = self._synthetic_pdf()
+        other = source / 'other.pdf'
+        other.write_bytes(b'other inert fixture')
+        self._ocr_build(source, 'eng', 'processed')
+        self.assertEqual(self._ocr_build(source, 'chi_sim', 'failed')['retained_ocr_documents'], 2)
+        repaired = self._ocr_build(other, 'eng', 'processed')
+        self.assertEqual(repaired['reused'], 0)
+        self.assertEqual(repaired['retained_ocr_documents'], 1)
+        self.assertFalse(repaired['strict_ok'])
+        pdf.unlink()
+        self.assertFalse(self._ocr_build(source, 'eng', 'processed')['strict_ok'])
+        pruned = self._ocr_build(source, 'eng', 'processed', prune=True)
+        self.assertEqual(pruned['removed'], 1)
+        self.assertEqual(pruned['retained_ocr_documents'], 0)
+        self.assertTrue(pruned['strict_ok'])
+        self.assertEqual(self._ocr_build(other, 'eng', 'processed')['reused'], 1)
+
+    def test_explicit_no_ocr_still_reports_unprocessed_image_pages(self):
+        source, pdf = self._synthetic_pdf()
+        self._ocr_build(source, 'eng', 'processed')
+        self._ocr_build(source, 'chi_sim', 'missing')
+        skipped = self._ocr_build(pdf, 'eng', 'not-requested', ocr='none')
+        self.assertFalse(skipped['strict_ok'])
+        self.assertEqual(skipped['incomplete_ocr_pages'], 1)
+        self.assertEqual(skipped['retained_ocr_documents'], 0)
+        self.assertFalse(self.module.verify_library(self.library)['strict_ok'])
+
     def test_new_markdown_arriving_during_render_is_preserved(self):
         source, _ = self._synthetic_pdf()
         output = self.library / 'manuals/synthetic.md'

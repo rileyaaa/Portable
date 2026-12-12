@@ -59,6 +59,8 @@ $libraryTool = Join-Path $root 'home\skills\pdf-library\scripts\pdf_library.py'
 
 缺工具、缺语言数据/TSV 配置、执行失败、输出不是合法 TSV、合法 TSV 没有识别出文字、未处理候选页或低置信度，都会进入 OCR 报告并阻止严格交付。旧 OCR 条目缺少 TSV 格式校验凭据时，请用原 PDF 和相同设置重新运行 `build`；如果重新识别失败，保留原索引和 Markdown，不把它们当作本次识别成功。`build --strict` / `verify --strict` 返回退出码 **2**，保留已完成结果供检查；不能据此宣布完成严格交付。即使自动严格检查通过，也只表示文字/代码检查与已发现 OCR 问题满足自动门槛，仍需人工视觉检查。OCR 置信度不是正确率证明。
 
+已有合格 OCR 结果的手册如果在本版更新时缺少工具、语言数据或执行失败，旧文字仍可查询。`retained_ocr_documents` 表示保留旧结果、仍待重试的手册数，不能只看未完成页数。普通验证及草稿导出会报告 `strict_ok: false`，严格验证和严格导出返回 2。请对受影响的手册重新建库；只更新其他手册不会解除提示。升级前已失败的更新请先重新运行，本版无法从旧索引还原当时的尝试。
+
 ## 验证与纯 Markdown ZIP
 
 ```powershell

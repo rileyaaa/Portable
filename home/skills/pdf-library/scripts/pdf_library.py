@@ -28,6 +28,7 @@ import zipfile
 
 SCHEMA = 1
 OCR_CONTRACT = "validated-tsv-1"
+OCR_RETRY = "ocr_retry_v1:"
 OCR_TSV_FIELDS = (
     "level", "page_num", "block_num", "par_num", "line_num", "word_num",
     "left", "top", "width", "height", "conf", "text",
@@ -532,6 +533,16 @@ def _legacy_ocr_documents(connection) -> set[str]:
     ) if not _current_ocr_receipt(row["signature"])}
 
 
+def _retained_ocr_documents(connection) -> set[str]:
+    if not connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='library_settings'"
+    ).fetchone():
+        return set()  # Older read-only index without settings.
+    return {row[0] for row in connection.execute(
+        "SELECT document FROM documents JOIN library_settings ON key = ? || document", (OCR_RETRY,)
+    )}
+
+
 def _summary(connection) -> dict:
     totals = connection.execute(
         "SELECT count(*),coalesce(sum(text_total),0),coalesce(sum(text_matched),0),"
@@ -545,12 +556,14 @@ def _summary(connection) -> dict:
         "SELECT document,count(*) FROM pages WHERE ocr_status='processed' GROUP BY document"
     ) if row[0] in legacy)
     incomplete += legacy_success
+    retained = len(_retained_ocr_documents(connection))
     return dict(
         documents=connection.execute("SELECT count(*) FROM documents").fetchone()[0],
         pages=totals[0], text_coverage=1.0 if totals[1] == 0 else totals[2] / totals[1],
         code_coverage=1.0 if totals[3] == 0 else totals[4] / totals[3],
         detected_code_lines=totals[3], incomplete_ocr_pages=incomplete, legacy_ocr_documents=len(legacy),
-        strict_ok=totals[0] > 0 and totals[1] == totals[2] and
+        retained_ocr_documents=retained,
+        strict_ok=retained == 0 and totals[0] > 0 and totals[1] == totals[2] and
                   totals[3] == totals[4] and incomplete == 0,
     )
 
@@ -583,6 +596,7 @@ def _reports(library: Path, connection, summary: dict) -> None:
     if retained:
         validation.append(f"- OCR 更新失败，保留 {retained} 份原索引/Markdown；请修复 OCR 配置后重试。")
     legacy = _legacy_ocr_documents(connection)
+    retry = _retained_ocr_documents(connection)
     ocr = ["# OCR 校验报告", "",
            "不覆盖原文字层，不保存图片到交付 ZIP。未被自动标记的页面也可能需要人工检查。",
            "", "| 文档 | 页 | 状态 | 原因 |", "| --- | ---: | --- | --- |"]
@@ -592,6 +606,8 @@ def _reports(library: Path, connection, summary: dict) -> None:
         document, page, status, reason = row
         if document in legacy and status in ("processed", "low-confidence"):
             status, reason = "legacy-unverified", "旧条目没有 TSV 格式校验；请重新运行 OCR 构建"
+        if document in retry:
+            reason = "OCR 更新失败，显示保留的旧记录：" + str(reason)
         ocr.append("| " + " | ".join(str(x).replace("|", "\\|") for x in
                                      (document, page, status, reason)) + " |")
     for name, lines in zip(REPORTS, (index, validation, ocr, checksums)):
@@ -678,6 +694,7 @@ def _recover_output(library, connection):
                     )
                 connection.execute("INSERT OR REPLACE INTO documents VALUES(?,?,?,?,?)",
                                    (name, digest, new_sha, signature, len(pages)))
+            connection.execute("DELETE FROM library_settings WHERE key=?", (OCR_RETRY + name,))
             connection.execute("DELETE FROM pending_output WHERE id=1")
         connection.commit()
     except BaseException:
@@ -702,7 +719,7 @@ def build_library(input_path: Path, library_path: Path, *, ocr="none",
         signature_fields.append(OCR_CONTRACT)
     signature = json.dumps(signature_fields)
     connection = _database(library, create=True, validate_outputs=True)
-    reused = removed = retained = 0
+    reused = removed = legacy_retained = 0
     try:
         connection.execute("BEGIN IMMEDIATE")
         settings = connection.execute(
@@ -731,6 +748,7 @@ def build_library(input_path: Path, library_path: Path, *, ocr="none",
         old = {row["document"]: row for row in connection.execute("SELECT * FROM documents")}
         for row in old.values():
             _check_owned_output(library, row)
+        retry = _retained_ocr_documents(connection)
         current = {name for name, _ in items}
         for name, path in items:
             digest = sha256(path)
@@ -740,7 +758,7 @@ def build_library(input_path: Path, library_path: Path, *, ocr="none",
                 (name,),
             ).fetchone() is not None
             if (previous and previous["source_sha"] == digest and
-                    previous["signature"] == signature and not retry_ocr):
+                    previous["signature"] == signature and not retry_ocr and name not in retry):
                 reused += 1
                 continue
             pages = _render_document(path, ocr=ocr, language=language)
@@ -754,7 +772,22 @@ def build_library(input_path: Path, library_path: Path, *, ocr="none",
                     ).fetchone()):
                 # A failed refresh must not discard already-indexed OCR text.
                 # Leave both the prior bytes and receipt for another attempt.
-                retained += 1
+                if _current_ocr_receipt(previous["signature"]):
+                    # A valid older receipt alone would let verify/export --strict
+                    # pass after a failed refresh. Preserve its pages and signature.
+                    with connection:
+                        saved = connection.execute(
+                            "INSERT OR REPLACE INTO library_settings(key,value) "
+                            "SELECT ?,? FROM documents WHERE document=? AND source_sha=? "
+                            "AND output_sha=? AND signature=?",
+                            (OCR_RETRY + name, signature, name, digest,
+                             previous["output_sha"], previous["signature"]),
+                        )
+                        if saved.rowcount != 1:
+                            raise ValueError("Document changed in a concurrent build; retry")
+                else:
+                    # Legacy receipts already block strict checks; leave that index intact.
+                    legacy_retained += 1
                 continue
             _journal_output(library, connection, name, previous, digest, signature, pages)
         if prune:
@@ -762,8 +795,9 @@ def build_library(input_path: Path, library_path: Path, *, ocr="none",
                 _journal_output(library, connection, name, old[name])
                 removed += 1
         summary = _summary(connection)
-        summary.update(reused=reused, removed=removed, retained_ocr_documents=retained)
-        if retained:
+        summary.update(reused=reused, removed=removed)
+        summary["retained_ocr_documents"] += legacy_retained
+        if legacy_retained:
             summary["strict_ok"] = False
         _reports(library, connection, summary)
         return summary
