@@ -78,3 +78,13 @@ jobs:
         if: always() && steps.native.outcome == 'success'
         timeout-minutes: 5
         run: .\ci\ai-windows\observe.ps1
+
+      - name: Additional dispatcher, isolation, cleanup and automation regressions
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          python -X utf8 tests/test_ai_dispatcher.py
+          if ($LASTEXITCODE) { throw 'AI dispatcher tests failed' }
+          foreach ($test in 'test_cleanup_partial_failure','test_automation_process','test_isolation_link_boundaries') {
+            powershell -NoProfile -ExecutionPolicy Bypass -File "tests/$test.ps1"
+            if ($LASTEXITCODE) { throw $test }
+          }

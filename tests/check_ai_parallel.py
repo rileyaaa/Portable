@@ -192,6 +192,10 @@ def check_scenario(root, env, browser_work, start_first, close_first, check_brow
         def launch(args):
             child = Child(args, root, env)
             stack.callback(child.close)
+            # Codex exec reads extra prompt bytes up to EOF even when the
+            # prompt was supplied as argv. Only the menu needs live input.
+            if args != google_args:
+                child.proc.stdin.close()
             return child
 
         def preview(code):
