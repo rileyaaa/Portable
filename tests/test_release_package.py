@@ -139,6 +139,56 @@ class ReleasePackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.checked_overlay_names(names, added, old|{"README.md"})
 
+    def test_unified_development_package_preserves_both_cores_and_excludes_state(self):
+        # Use synthetic Windows files and a synthetic Git history; no installer or CLI is run.
+        for name in release.AI_REQUIRED:
+            if not (self.root / name).exists():
+                self.write(name, b"synthetic fixture\n")
+        metadata = json.loads((self.root / "codex-package.json").read_bytes())
+        metadata["version"] = "0.172.0"
+        metadata_bytes = json.dumps(metadata).encode()
+        self.write("codex-package.json", metadata_bytes)
+        manifest = json.loads((self.root / "tool/runtime-manifest.json").read_bytes())
+        manifest["version"] = metadata["version"]
+        manifest["files"]["codex-package.json"]["sha256"] = hashlib.sha256(metadata_bytes).hexdigest()
+        manifest_bytes = json.dumps(manifest).encode()
+        self.write("tool/runtime-manifest.json", manifest_bytes)
+        script = '$ExpectedRuntimeManifestSha256 = "' + hashlib.sha256(manifest_bytes).hexdigest() + '"'
+        self.write("run-codex.ps1", script.encode())
+        self.write(release.AGY_LOCK, json.dumps(release.AGY_PIN).encode())
+        self.commit()
+        private = ("antigravity/home/menu.json", "bin/agy.exe", "bin/.agy-download-fixture.partial",
+                   ".antigravity.instance.lock")
+        for name in private:
+            self.write(name, b"untracked synthetic runtime data")
+        built = release.build_release(self.root, "r1", ai_development=True)
+        self.assertEqual(Path(built["archive"]).name, "AI-Portable-r1-windows-x64.zip")
+        info = json.loads(Path(built["manifest"]).read_bytes())
+        self.assertEqual(info["package_kind"], "development")
+        self.assertEqual(info["antigravity"], {**release.AGY_PIN, "delivery": "first-run-download"})
+        self.assertTrue(release.AI_REQUIRED.issubset(info["files"]))
+        self.assertTrue(set(private).isdisjoint(info["files"]))
+        with zipfile.ZipFile(built["archive"]) as z:
+            self.assertEqual(z.namelist(), ["AI-Portable/" + name for name in info["files"]])
+        for name in private:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Private runtime state"):
+                release.safe_name(name)
+        for invalid in ("启动Codex.bat", "启动Antigravity.bat", "ci/private-receipt.json"):
+            with self.subTest(name=invalid), self.assertRaises(ValueError):
+                release.require_ai_members(release.AI_REQUIRED | {invalid})
+        with self.assertRaisesRegex(ValueError, "Missing AI Portable"):
+            release.require_ai_members(release.AI_REQUIRED - {"run-antigravity.ps1"})
+        with self.assertRaisesRegex(ValueError, "revision r1"):
+            release.build_release(self.root, "r2", ai_development=True)
+        with self.assertRaisesRegex(ValueError, "--ai-development"):
+            release.build_release(self.root, "v0.172.0-portable.1")
+        # Change only the fixed download input. Never stage synthetic runtime data.
+        self.write(release.AGY_LOCK, json.dumps(dict(release.AGY_PIN, sha512="0" * 128)).encode())
+        self.git("add", "--", release.AGY_LOCK)
+        self.git("commit", "-qm", "Synthetic altered pin")
+        with self.assertRaisesRegex(ValueError, "pinned Google identity"):
+            release.build_release(self.root, "r1", ai_development=True)
+
     def test_archive_is_reproducible_and_excludes_untracked_private_state(self):
         script = self.root / "tool/package-release.py"
         script.write_bytes(Path(release.__file__).read_bytes())

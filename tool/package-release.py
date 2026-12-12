@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and verify a customer release ZIP from a clean, hydrated checkout."""
+"""Build and verify a Portable ZIP from a clean, hydrated checkout."""
 from __future__ import annotations
 
 import argparse
@@ -27,9 +27,28 @@ RUNTIME_FILES = {
 }
 STATE_ROOTS = {
     "tmp", "cache", "logs", "sqlite", "appdata", "localappdata", "programdata",
-    "home-runtime", "work", "login_json", ".codex", ".agents",
+    "home-runtime", "work", "login_json", ".codex", ".agents", "bin",
 }
 PLACEHOLDERS = {".keep", ".gitkeep"}
+AI_PREFIX = "AI-Portable/"
+AI_CODEX_VERSION = "0.172.0"
+AI_REVISION = "r1"
+AGY_LOCK = "tool/antigravity-core.json"
+AGY_PIN = {
+    "version": "1.5.29",
+    "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/"
+           "1.5.29-4984632496750592/windows-x64/cli_windows_x64.exe",
+    "sha512": "63eefc00e67f8ccde8a0d24abcb1af4a6ebb275f81391ffd2d6393f67048e53"
+              "68b4bcfa3fcf8eeb73ab219a8ca4ac03fc56eae12ac1154f2507805cc9a0bd4ab",
+}
+AI_REQUIRED = RUNTIME_FILES | {
+    "启动AI.bat", "启动Codex-维护模式.bat", "run-ai.ps1", "run-codex.ps1",
+    "run-antigravity.ps1", "env.ps1", "login-json.ps1", "login-json-http.py",
+    AGY_LOCK, "tool/antigravity-core.ps1", "tool/install-antigravity.ps1", "tool/codex-manual-login.py",
+    "tool/antigravity/menu.py", "tool/antigravity-skills.ps1", "tool/antigravity-skills.py",
+    "tool/runtime-manifest.json", "tool/portable-process.ps1", "tool/python/python.exe",
+    "tool/node/node.exe", "b01/chrome.exe", "README.md",
+}
 HOME_SOURCE_FILES = {
     "home/.agents/plugins/marketplace.json",
     "home/rules/default.rules",
@@ -115,7 +134,10 @@ def safe_name(name: str) -> None:
                 or re.fullmatch(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", part)):
             raise ValueError("Path is not portable to Windows: " + name)
     lowered = [part.lower() for part in parts]
-    if lowered[0] in {"env.local.ps1", ".codex-portable.instance.lock", ".codex-browser.instance.lock"}:
+    if (lowered[0] in {"env.local.ps1", ".codex-portable.instance.lock", ".codex-browser.instance.lock",
+                        ".antigravity.instance.lock", "antigravity", "home-api", ".gemini",
+                        "gp.local.json", "antigravity.local.json"}
+            or lowered[-1] == "agy.exe"):
         raise ValueError("Private runtime state cannot be released: " + name)
     if lowered[0] in STATE_ROOTS and lowered[-1] not in PLACEHOLDERS:
         raise ValueError("Private runtime state cannot be released: " + name)
@@ -303,21 +325,39 @@ def reject_development_archive_member(name: str, *, codex_version: str | None = 
         raise ValueError("Development control cannot be archived: " + name)
 
 
-def verify_zip(archive: Path, files: dict, *, codex_version: str | None = None) -> None:
+def require_ai_members(names) -> None:
+    members = set(names)
+    missing = AI_REQUIRED - members
+    if missing:
+        raise ValueError("Missing AI Portable inputs: " + ", ".join(sorted(missing)))
+    for name in members:
+        safe_name(name)
+        if name.casefold() in {"启动codex.bat", "启动antigravity.bat", "antigravity.exe"}:
+            raise ValueError("Unexpected separate launcher in AI Portable: " + name)
+    _, excluded = customer_files(list(members))
+    if excluded:
+        raise ValueError("Development control cannot be archived: " + min(excluded))
+
+
+def verify_zip(archive: Path, files: dict, *, codex_version: str | None = None,
+               ai_development: bool = False) -> None:
     ordinary(archive)
     unique_windows_names(list(files))
     require_versioned_customer_members(files, codex_version)
+    prefix = AI_PREFIX if ai_development else "Codex/"
+    if ai_development:
+        require_ai_members(files)
     for name in files:
         reject_development_archive_member(name, codex_version=codex_version)
     with zipfile.ZipFile(archive) as zipped:
         for member in zipped.namelist():
-            if not member.startswith("Codex/"):
+            if not member.startswith(prefix):
                 raise ValueError("Unexpected archive root.")
-            reject_development_archive_member(member[len("Codex/"):], codex_version=codex_version)
-        if zipped.namelist() != ["Codex/" + name for name in files]:
+            reject_development_archive_member(member[len(prefix):], codex_version=codex_version)
+        if zipped.namelist() != [prefix + name for name in files]:
             raise ValueError("Archive member list differs from the release input.")
         for name, expected in files.items():
-            info = zipped.getinfo("Codex/" + name)
+            info = zipped.getinfo(prefix + name)
             if info.file_size != expected["size"]:
                 raise ValueError("Archive member size differs: " + name)
             with zipped.open(info) as stream:
@@ -414,7 +454,7 @@ def validate_release_tag(codex_version: str, version: str | None) -> str:
     return version
 
 
-def release_inputs(root: Path, source_names: list[str], version: str):
+def release_inputs(root: Path, source_names: list[str], version: str, ai_development: bool = False):
     # Resolve the actual runtime and tag before applying the .175-only policy.
     # The legacy helper is not a runtime/browser/OCR dependency. Preserve the
     # unversioned selector for callers and the prior order of normal checks.
@@ -422,7 +462,16 @@ def release_inputs(root: Path, source_names: list[str], version: str):
     ocr = ocr_distribution_identity(root, names)
     manifest = runtime_identity(root, names)
     browser = browser_identity(root, names)
-    version = validate_release_tag(manifest["version"], version)
+    if ai_development:
+        if (version, manifest["version"]) != (AI_REVISION, AI_CODEX_VERSION):
+            raise ValueError("AI Portable development requires revision r1 and Codex 0.172.0.")
+        require_ai_members(names)
+        if json.loads(package_file(root, AGY_LOCK).read_bytes()) != AGY_PIN:
+            raise ValueError("Antigravity first-run download differs from the pinned Google identity.")
+    else:
+        if AGY_LOCK in names or "启动AI.bat" in names:
+            raise ValueError("Build this unified checkout with --ai-development --version r1.")
+        version = validate_release_tag(manifest["version"], version)
     if manifest["version"] == CHERRY_EXCLUDED_CODEX_VERSION:
         names, excluded = customer_files(source_names, codex_version=manifest["version"])
         require_versioned_customer_members(names, manifest["version"])
@@ -531,11 +580,13 @@ def prepare_fixed_wheel_stage(root, source_names, commit, names, httpx, stage, w
     return names, payload, overlay, removed, build_inputs
 
 
-def build_release(root: Path, version: str, wheel_dir: Path | None = None) -> dict:
+def build_release(root: Path, version: str, wheel_dir: Path | None = None, *,
+                  ai_development: bool = False) -> dict:
     # Validate every tracked input, including excluded development files, before
     # filtering. Exclusion must not hide linked paths, private state or LFS stubs.
     commit, timestamp, source_names = clean_checkout(root)
-    names, excluded, ocr_identity, manifest, browser, version = release_inputs(root, source_names, version)
+    names, excluded, ocr_identity, manifest, browser, version = release_inputs(
+        root, source_names, version, ai_development)
     source_customer_names = set(names)
     httpx = httpx_build_helper(root, source_names, commit)
     if wheel_dir is not None:
@@ -552,7 +603,9 @@ def build_release(root: Path, version: str, wheel_dir: Path | None = None) -> di
         scratch.mkdir()
     output = Path(tempfile.mkdtemp(prefix="release-", dir=scratch))
     try:
-        stem = f"Codex-Portable-{version}-windows-x64"
+        product = "AI-Portable" if ai_development else "Codex-Portable"
+        prefix = AI_PREFIX if ai_development else "Codex/"
+        stem = f"{product}-{version}-windows-x64"
         archive = output / (stem + ".zip")
         files = {}
         overlay = {}
@@ -568,7 +621,7 @@ def build_release(root: Path, version: str, wheel_dir: Path | None = None) -> di
                 path = package_file(payload if name in overlay else root, name)
                 before = path.stat()
                 digest = hashlib.sha256()
-                info = zipfile.ZipInfo("Codex/" + name, date_time=stamp)
+                info = zipfile.ZipInfo(prefix + name, date_time=stamp)
                 info.compress_type = zipfile.ZIP_DEFLATED
                 info.create_system = 3
                 info.external_attr = (stat.S_IFREG | 0o644) << 16
@@ -589,7 +642,7 @@ def build_release(root: Path, version: str, wheel_dir: Path | None = None) -> di
                 files[name] = {"size": before.st_size, "sha256": digest.hexdigest()}
         if clean_checkout(root)[0] != commit:
             raise ValueError("Source checkout changed while packaging.")
-        verify_zip(archive, files, codex_version=manifest["version"])
+        verify_zip(archive, files, codex_version=manifest["version"], ai_development=ai_development)
         if build_inputs is not None:
             if set(files) != (source_customer_names - removed) | overlay.keys():
                 raise ValueError("ZIP member accounting differs from approved overlay.")
@@ -598,7 +651,7 @@ def build_release(root: Path, version: str, wheel_dir: Path | None = None) -> di
             shutil.rmtree(stage)
         metadata = {
             "format": 1, "source_commit": commit, "release_version": version,
-            "package_kind": "customer", "source_file_count": len(source_names),
+            "package_kind": "development" if ai_development else "customer", "source_file_count": len(source_names),
             "excluded_file_count": len(excluded), "excluded_files": excluded,
             "codex_version": manifest["version"],
             "browser_version": browser["browserVersion"], "browser_revision": browser["revision"],
@@ -608,6 +661,9 @@ def build_release(root: Path, version: str, wheel_dir: Path | None = None) -> di
             "files": files,
             "course_ocr": ocr_identity,
         }
+        if ai_development:
+            metadata["product"] = "AI Portable"
+            metadata["antigravity"] = {**AGY_PIN, "delivery": "first-run-download"}
         if build_inputs is not None:
             metadata["httpx_build_inputs"] = build_inputs
         metadata_path = output / "release-manifest.json"
@@ -639,13 +695,14 @@ def build_release(root: Path, version: str, wheel_dir: Path | None = None) -> di
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="check committed inputs without creating an archive")
-    parser.add_argument("--version", required=True, help="explicit release tag, for example v0.172.0-portable.3")
+    parser.add_argument("--version", required=True, help="AI development revision r1 or explicit legacy Codex tag")
+    parser.add_argument("--ai-development", action="store_true", help="build the unified AI Portable development ZIP")
     parser.add_argument("--wheel-dir", type=Path, help="offline exact wheel input directory below package tmp (build only)")
     args = parser.parse_args()
     root = Path(os.path.abspath(__file__)).parent.parent
     if args.check:
         commit, _, source_names = clean_checkout(root)
-        names, excluded, _, manifest, browser, _ = release_inputs(root, source_names, args.version)
+        names, excluded, _, manifest, browser, _ = release_inputs(root, source_names, args.version, args.ai_development)
         if args.wheel_dir is not None:
             raise ValueError("--wheel-dir is for the build, not source-only --check.")
         httpx_build_helper(root, source_names, commit)
@@ -653,11 +710,15 @@ def main() -> None:
                   "browser_version": browser["browserVersion"],
                   "file_count": len(names), "source_file_count": len(source_names),
                   "excluded_file_count": len(excluded)}
+        if args.ai_development:
+            result.update(product="AI Portable", package_kind="development",
+                          revision=AI_REVISION, antigravity_version=AGY_PIN["version"])
         print(json.dumps(result))
     else:
         # ASCII JSON remains parseable through Windows legacy-codepage pipes;
         # JSON readers recover the original Unicode path from escaped strings.
-        print(json.dumps(build_release(root, args.version, args.wheel_dir), ensure_ascii=True))
+        print(json.dumps(build_release(root, args.version, args.wheel_dir,
+                                       ai_development=args.ai_development), ensure_ascii=True))
 
 
 if __name__ == "__main__":
