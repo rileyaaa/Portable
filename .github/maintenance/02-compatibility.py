@@ -200,14 +200,19 @@ def source_check(root: Path) -> dict:
     for name in REQUIRED - {"codex-package.json"}:
         check(name + " filter=lfs diff=lfs merge=lfs -text" in attributes,
               "Native binary not Git LFS-tracked: " + name)
-    # Only the reviewed, fail-closed one-time release workflow may return.
-    # The retired automatic upgrade and tool-update workflows stay removed.
+    # The sole development workflow builds artifacts without publishing.
     workflow_dir = root / ".github/workflows"
-    if workflow_dir.exists():
-        check(workflow_dir.is_dir() and not workflow_dir.is_symlink() and
-              {item.name for item in workflow_dir.iterdir()} == {"release.yml"} and
-              (workflow_dir / "release.yml").is_file(),
-              "Unexpected GitHub Actions workflows on main")
+    check(workflow_dir.is_dir() and not workflow_dir.is_symlink() and
+          {item.name for item in workflow_dir.iterdir()} == {"ai-windows.yml"},
+          "Unexpected workflow set")
+    workflow = txt(root, ".github/workflows/ai-windows.yml")
+    check("contents: read" in workflow and "contents: write" not in workflow and
+          "--ai-development" in workflow, "Expected read-only development workflow")
+    check(f'AI_CODEX_VERSION = "{version}"' in txt(root, "tool/package-release.py"),
+          "Development package pin differs from Codex runtime")
+    check("check_for_update_on_startup = false" in launcher and
+          "AGY_CLI_DISABLE_AUTO_UPDATE" in txt(root, "run-antigravity.ps1"),
+          "Managed auto-update settings missing")
 
     # Static checks for the existing tool/browser environment contract. The
     # native functional tests remain separate, and optional SDK/JDK must not
@@ -254,7 +259,7 @@ def source_check(root: Path) -> dict:
     print("02_MANAGED_VARIABLES=PASS count=" + str(len(assigned)) +
           " computed=" + str(len(dynamic)))
     print("02_OFFLINE_PROTOCOL_AND_DEFAULT_POLICY_REFERENCES=PASS")
-    print("02_MANUAL_RELEASE_NO_ACTIONS=PASS")
+    print("02_DEVELOPMENT_WORKFLOW_AND_PINS=PASS")
     return {"version": version, "variables": sorted(assigned)}
 
 

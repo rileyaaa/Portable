@@ -464,7 +464,7 @@ def release_inputs(root: Path, source_names: list[str], version: str, ai_develop
     browser = browser_identity(root, names)
     if ai_development:
         if (version, manifest["version"]) != (AI_REVISION, AI_CODEX_VERSION):
-            raise ValueError("AI Portable development requires revision r1 and Codex 0.177.3.")
+            raise ValueError(f"AI Portable development requires revision {AI_REVISION} and Codex {AI_CODEX_VERSION}.")
         require_ai_members(names)
         if json.loads(package_file(root, AGY_LOCK).read_bytes()) != AGY_PIN:
             raise ValueError("Antigravity first-run download differs from the pinned Google identity.")

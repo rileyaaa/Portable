@@ -166,6 +166,8 @@ class RuntimeUpgradeOverlayTest(unittest.TestCase):
         before.update({n: launcher for n in u.MODE_LAUNCHERS})
         before.update({n: f"# {OLD} {OLD}\r\n".encode() for n in u.MODE_ENVS})
         before["login-json.ps1"] = (f"'{pins['codex.exe']['sha256']}' = '{OLD}'\r\n").encode()
+        before["tool/package-release.py"] = f'AI_CODEX_VERSION = "{OLD}"\n'.encode()
+        before["tests/check_r4_launcher_policy.py"] = f"manifest['version'] == '{OLD}'\n".encode()
         before["tests/test_runtime_preflight.ps1"] = f"# {OLD} {OLD} {OLD}\r\n".encode()
         before["README.md"] = (f"当前主客户端与 Code Mode Host 均为官方 **{OLD}**\r\n"
                                f"已按 {OLD} 核对查找顺序\r\n").encode("utf-8")

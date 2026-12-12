@@ -58,7 +58,7 @@ ALLOWED = frozenset(
         "codex-package.json", "tool/runtime-manifest.json",
         "run-codex.ps1", "env.ps1", "login-json.ps1",
         "README.md", "DEVELOPMENT.md",
-        "tests/test_runtime_preflight.ps1",
+        "tests/test_runtime_preflight.ps1", "tool/package-release.py", "tests/check_r4_launcher_policy.py",
         "tool/licenses/codex/LICENSE", "tool/licenses/codex/NOTICE",
     } | set(MODE_LAUNCHERS) | set(MODE_ENVS)
 )
@@ -595,6 +595,10 @@ def compile_updates(repo: Path, archive: Path, plan: dict) -> dict[str, bytes]:
             "Runtime preflight fixture must be refreshed")
     result["tests/test_runtime_preflight.ps1"] = preflight.replace(
         old_version.encode("ascii"), plan["version"].encode("ascii"))
+    for name, key in (("tool/package-release.py", 'AI_CODEX_VERSION = "{}"'),
+                      ("tests/check_r4_launcher_policy.py", "manifest['version'] == '{}'")):
+        result[name] = replace_once(read_safe(repo, name), key.format(old_version).encode(),
+                                    key.format(plan["version"]).encode(), name + " version pin")
     readme = read_safe(repo, "README.md")
     readme = replace_once(
         readme,

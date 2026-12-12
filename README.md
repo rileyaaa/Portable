@@ -30,6 +30,12 @@
 
 登录时手动复制 `agy login --no-browser` 提供的网址，按官方提示把授权码粘贴回原终端。Ctrl+C 取消，最长等待 10 分钟。已登录时由 CLI 恢复和刷新。非交互任务缺少登录时返回错误。专属用户目录为 `antigravity/home`，官方文件由 CLI 管理。启动时设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，不导出或转换 Google 凭据。尚未用真实账号证实完全避开 Windows 凭据管理器，换机可能需要重新登录。切换或退出前应考虑同一 Windows 用户的其他 Google CLI 会话。
 
+### 更新与写入范围
+
+通过统一入口运行时，Codex 关闭启动更新检查，Antigravity 设置 `AGY_CLI_DISABLE_AUTO_UPDATE=true`。入口拒绝两个核心的 `update` 和 Google 的 `install` 子命令。Google 首次下载只补齐固定版本。更新请使用经校验的新整包，勿单独替换 EXE。直接运行原生程序、在原生界面内部执行命令或从任务终端自行安装软件会脱离部分入口控制。
+
+包内重定向涵盖受管理的配置、工作区、缓存及临时目录。Windows 服务、系统日志、证书缓存、凭据管理器和用户自行选择的授权浏览器可能在包外留下数据。实际文件访问还取决于任务授权和系统权限，环境变量不能提供文件系统级隔离。
+
 ### 共享与维护
 
 - `tool`、`b01` 和 `home/skills` 只维护一份。Google 启动时在 `antigravity/home/.gemini/config/skills` 生成发现指引，引用原始文件，保留用户编辑。Codex 系统技能、专属插件及依赖其授权的路由不自动启用。
