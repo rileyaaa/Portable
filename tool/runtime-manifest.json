@@ -1,34 +1,34 @@
 {
-  "version": "0.172.0",
+  "version": "0.177.3",
   "target": "x86_64-pc-windows-msvc",
-  "release": "https://github.com/openai/codex/releases/tag/rust-v0.172.0",
-  "archive": "https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-package-x86_64-pc-windows-msvc.tar.gz",
-  "archive_sha256": "b723674d7caf26a3f55121a02d6cad8f3ac8ddf5860747a6edde1c904cf593af",
+  "release": "https://github.com/openai/codex/releases/tag/rust-v0.177.3",
+  "archive": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-package-x86_64-pc-windows-msvc.tar.gz",
+  "archive_sha256": "e3998128143b607e284d83064d700ed927c6993615d0124207054b93928a64db",
   "files": {
     "codex-code-mode-host.exe": {
       "upstream_path": "bin/codex-code-mode-host.exe",
-      "sha256": "183d5bb378b5d230d044265882e697fec199d0eb6bfebb585fb8c95718b78055"
+      "sha256": "a3ce11dd2b2c6b3bbac393d0b048bbba63c346e425c291c7c0c16e92808ed247"
     },
     "codex-command-runner.exe": {
       "upstream_path": "codex-resources/codex-command-runner.exe",
-      "sha256": "3005dcd52dd1474c655880a89376456b2237c36e288f62743ef6e26634308f5c"
+      "sha256": "9aa6ab77e945255b7043502b7b93c4fb751f2122a58fcd9902daefa0a1cc61eb"
     },
     "codex-package.json": {
       "upstream_path": "codex-package.json",
-      "sha256": "6db88733790bbbae37eacb5d70080bed7a4b11f51c4796368ce48c2f56892aa5",
+      "sha256": "bf693ce2106f1e5177792abc5614d8c6cdece121a5b7de3a19ebd188d3f176f5",
       "adaptation": "Package-root entrypoint; standalone exec-server executable and execServer metadata intentionally omitted."
     },
     "codex-path/rg.exe": {
       "upstream_path": "codex-path/rg.exe",
-      "sha256": "14231169855ec5205cf5a1b6f1db358ff4aed4247c86b69ce8aae647c77f6680"
+      "sha256": "a140ac0ec5346e6aa59e13bdb09f001237632bafcede54c13b885e08efcecf64"
     },
     "codex-windows-sandbox-setup.exe": {
       "upstream_path": "codex-resources/codex-windows-sandbox-setup.exe",
-      "sha256": "967a0e192d987998dc444e2635168a893d62abaa98cdd8350f7b4c8d33c0f375"
+      "sha256": "2c8ea61ade30c190a8ee1b1d44751581210736e94dce872ad6416640db99f2df"
     },
     "codex.exe": {
       "upstream_path": "bin/codex.exe",
-      "sha256": "3f42b12274b353ecb3ec555e6c8d0a43f6c6cb29c3a546179bc12dee4855deb6"
+      "sha256": "93964f27dbf1e66e88abb933a8dc31e8e8985228ed3a12d001edff8753d082c2"
     }
   },
   "excluded_components": {
@@ -47,7 +47,7 @@
     "standalone_exec_server": {
       "reason": "Omitted for the local-only portable distribution. Official npm variants similarly omit this optional standalone binary and execServer metadata; the in-process CLI remains unchanged.",
       "upstream_path": "bin/codex-exec-server.exe",
-      "sha256": "d38c0050e669c90579925b8645c8869ebad8283a7f29a681d1ea53620ee2eae6"
+      "sha256": "7b07a3e4b77f66dc94423b444970701916e19e83eaf4744d8583c5a3e9623a46"
     }
   }
 }

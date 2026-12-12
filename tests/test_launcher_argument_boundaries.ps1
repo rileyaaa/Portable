@@ -99,6 +99,16 @@ try {
     Assert-Case (-not (Get-LaunchState -Arguments @() -HostInteractive $false).Menu) 'Noninteractive host opened menu.'
     $native=Get-LaunchState -Arguments @('exec','synthetic prompt')
     Assert-Case (-not $native.Menu -and ($native.Args -join '|') -ceq 'exec|synthetic prompt') 'Existing native arguments changed.'
+    foreach ($cloud in @('--cloud','--cloud=example')) {
+        $rejected=$false
+        try { $null=Get-LaunchState -Arguments @('exec',$cloud,'synthetic prompt') } catch {
+            if ($_.Exception.Message -notlike 'CLI_REJECT:*') { throw }
+            $rejected=$true
+        }
+        Assert-Case $rejected 'Cloud execution override crossed the local-only wrapper.'
+    }
+    $literalCloud=Get-LaunchState -Arguments @('exec','--','--cloud')
+    Assert-Case (($literalCloud.Args -join '|') -ceq 'exec|--|--cloud') 'Literal text after terminator changed.'
     $literal=Get-LaunchState -Arguments @('--','--portable-auth=browser')
     Assert-Case (-not $literal.Menu -and $literal.Mode -ceq 'menu' -and ($literal.Args -join '|') -ceq '--|--portable-auth=browser') 'Existing terminator changed.'
     Write-Output 'PASS explicit authentication mode precedence and existing menu, maintenance, extensions, native and literal paths'

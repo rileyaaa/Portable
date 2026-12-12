@@ -841,7 +841,7 @@ bat = fixture / "\u542f\u52a8AI.bat"
 ordinary(bat, False)
 
 def observed_cwd(body):
-    # Pinned rust-v0.172.0 renders the native runtime environment as a
+    # Pinned rust-v0.177.3 renders the native runtime environment as a
     # contextual user fragment. Do not search arbitrary stdout, instructions,
     # prompt substrings, model replies, or a caller-provided workdir.
     contexts = []

@@ -145,7 +145,7 @@ class ReleasePackageTests(unittest.TestCase):
             if not (self.root / name).exists():
                 self.write(name, b"synthetic fixture\n")
         metadata = json.loads((self.root / "codex-package.json").read_bytes())
-        metadata["version"] = "0.172.0"
+        metadata["version"] = release.AI_CODEX_VERSION
         metadata_bytes = json.dumps(metadata).encode()
         self.write("codex-package.json", metadata_bytes)
         manifest = json.loads((self.root / "tool/runtime-manifest.json").read_bytes())

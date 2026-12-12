@@ -31,7 +31,7 @@ STATE_ROOTS = {
 }
 PLACEHOLDERS = {".keep", ".gitkeep"}
 AI_PREFIX = "AI-Portable/"
-AI_CODEX_VERSION = "0.172.0"
+AI_CODEX_VERSION = "0.177.3"
 AI_REVISION = "r1"
 AGY_LOCK = "tool/antigravity-core.json"
 AGY_PIN = {
@@ -464,7 +464,7 @@ def release_inputs(root: Path, source_names: list[str], version: str, ai_develop
     browser = browser_identity(root, names)
     if ai_development:
         if (version, manifest["version"]) != (AI_REVISION, AI_CODEX_VERSION):
-            raise ValueError("AI Portable development requires revision r1 and Codex 0.172.0.")
+            raise ValueError("AI Portable development requires revision r1 and Codex 0.177.3.")
         require_ai_members(names)
         if json.loads(package_file(root, AGY_LOCK).read_bytes()) != AGY_PIN:
             raise ValueError("Antigravity first-run download differs from the pinned Google identity.")
