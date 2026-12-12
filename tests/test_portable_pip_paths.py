@@ -90,6 +90,18 @@ class PackagedPipPathTests(unittest.TestCase):
             self.assertIn(b"unsafe pip path or mode", child.stderr)
         return child.stdout, json.loads(rows[0].split(b"=", 1)[1])
 
+    def test_early_help_uses_the_public_command_not_the_dispatch_helper(self):
+        for mode, args, usage in (
+            ("pip", [], b"pip <command>"),
+            ("pip", ["--help"], b"pip <command>"),
+            ("pip3", ["install", "--help"], b"pip3 install "),
+            ("pip", ["cache", "--help"], b"pip cache dir"),
+        ):
+            with self.subTest(mode=mode, args=args):
+                text, _ = self.real_pip(*args, mode=mode)
+                self.assertIn(usage, text)
+                self.assertNotIn(b"portable-python-cli.py", text)
+
     def test_preserve_valid_local_report_and_remove_stale_environment(self):
         inside, report = self.package / "installation", self.package / "approved-report.json"
         before = set(self.foreign.iterdir())

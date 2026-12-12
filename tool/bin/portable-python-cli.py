@@ -215,12 +215,18 @@ def main() -> int:
     args = sys.argv[2:]
     ep = _find_entry_point(requested)
     if _canonical_name(requested) == "pip":
+        # pip can print usage and exit during preflight, before ep.load().
+        # Show the public command, not the helper that expects a script name.
+        original_argv = sys.argv
         try:
+            sys.argv = [requested, *args]
             args = _pip_arguments(Path(__file__).absolute().parents[2], args)
         except (OSError, RuntimeError, ValueError):
             # Refusals do not echo paths from inherited variables or argv.
             print("portable-python-cli: unsafe pip path or mode; pip not started", file=sys.stderr)
             return 3
+        finally:
+            sys.argv = original_argv
     sys.argv = [requested, *args]
     result = ep.load()()
     return int(result) if isinstance(result, int) else 0
