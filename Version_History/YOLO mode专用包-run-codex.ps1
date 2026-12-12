@@ -2346,6 +2346,15 @@ function Invoke-CodexChildInteractive {
     return (Invoke-PortableProcess -StartInfo $psi -PackageRoot $Root -TimeoutMs 0).ExitCode
 }
 
+# A plain version check on a clean package must not require an API key or
+# start a sign-in. Keep configured/maintenance invocations on their usual path.
+if (-not $PortableMaintenanceMode -and -not $PortableAuthExplicit -and
+    $args.Count -eq 1 -and $args[0] -ceq '--version' -and
+    [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY)) {
+    $versionExit = Invoke-CodexChildInteractive -LaunchArgs @('--version')
+    exit $versionExit
+}
+
 function Get-ModelReasoningMenuInfo {
     param([string]$ModelSlug)
 

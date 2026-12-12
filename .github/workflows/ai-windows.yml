@@ -33,7 +33,7 @@ jobs:
           "output=$($p.output_dir)" >> $env:GITHUB_OUTPUT
       - name: Offline adapter and policy regressions
         run: |
-          foreach ($test in 'test_antigravity_menu','test_antigravity_skills','test_codex_manual_login','test_mode_copies','test_release_package') {
+          foreach ($test in 'test_antigravity_menu','test_antigravity_skills','test_codex_manual_login','test_mode_copies','test_release_package','test_helper_relocation','test_login_json_http','test_login_url_contract') {
             .\tool\python\python.exe -I -B -X utf8 "tests/$test.py"
             if ($LASTEXITCODE) { throw $test }
           }
@@ -62,12 +62,16 @@ jobs:
         run: |
           Push-Location $env:AI_ROOT
           $bat = [string][char]0x542f + [char]0x52a8 + "AI.bat"
+          $failures = @()
           foreach ($params in @('--codex --version','--antigravity --antigravity-check','--antigravity --version','--antigravity login --help')) {
+            Write-Host $params
             & cmd.exe /d /c "$bat $params"
-            if ($LASTEXITCODE) { throw $params }
+            if ($LASTEXITCODE) { $failures += $params }
           }
           Pop-Location
+          if ($failures.Count) { throw ($failures -join ", ") }
       - name: Concurrent adapters with real Codex loopback, Google menu and Chromium
+        if: always() && steps.native.outcome == 'success'
         run: python -X utf8 tests/check_ai_parallel.py --root "$env:AI_ROOT"
 
       - name: Observe two native manual authorization waits without signing in
