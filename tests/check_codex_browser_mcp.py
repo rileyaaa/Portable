@@ -175,8 +175,8 @@ def main():
         fixture = Path(owned) / "Relocated Portable"
         fixture.mkdir()
         manifest = json.loads((ROOT / "tool/runtime-manifest.json").read_text(encoding="utf-8-sig"))
-        bat_name = "\u542f\u52a8Codex.bat"
-        for relative in ("env.ps1", "run-codex.ps1", bat_name, "tool/runtime-manifest.json",
+        bat_name = "\u542f\u52a8AI.bat"
+        for relative in ("env.ps1", "run-ai.ps1", "run-codex.ps1", bat_name, "tool/runtime-manifest.json",
                          "tool/portable-process.ps1", "tool/node/node.exe",
                          "tool/portable-extension-toml.py",
                          "tool/automation", "b01", *manifest["files"]):

@@ -913,8 +913,8 @@ def main():
         fixture = owned / ("Relocated \u4fbf\u643a Portable" if mode in {"unknown", "documents"} else "Relocated Portable")
         fixture.mkdir()
         manifest = json.loads((ROOT / "tool/runtime-manifest.json").read_text(encoding="utf-8-sig"))
-        bat = "\u542f\u52a8Codex.bat"
-        for relative in ("env.ps1", "run-codex.ps1", bat, "tool/runtime-manifest.json",
+        bat = "\u542f\u52a8AI.bat"
+        for relative in ("env.ps1", "run-ai.ps1", "run-codex.ps1", bat, "tool/runtime-manifest.json",
                          "tool/portable-process.ps1", "tool/portable-extension-toml.py",
                          "tool/python", "tool/node", "tool/bin",
                          "tool/android/platform-tools", "tool/portable-adb.py", "home/skills", *manifest["files"]):

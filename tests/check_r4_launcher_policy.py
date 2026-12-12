@@ -206,8 +206,8 @@ def main():
         ordinary(ROOT / 'tool/runtime-manifest.json', False)
         manifest = json.loads((ROOT / 'tool/runtime-manifest.json').read_bytes())
         require(manifest['version'] == '0.172.0' and manifest['target'] == 'x86_64-pc-windows-msvc', 'Wrong runtime manifest')
-        bat_name = '\u542f\u52a8Codex.bat'
-        inputs = ('env.ps1', 'run-codex.ps1', bat_name, 'tool/runtime-manifest.json',
+        bat_name = '\u542f\u52a8AI.bat'
+        inputs = ('env.ps1', 'run-ai.ps1', 'run-codex.ps1', bat_name, 'tool/runtime-manifest.json',
                   'tool/portable-process.ps1', 'tool/portable-extension-toml.py', *manifest['files'])
         for relative in inputs:
             copy_exact(relative, fixture)

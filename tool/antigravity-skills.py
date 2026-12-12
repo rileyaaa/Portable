@@ -20,6 +20,8 @@ CODEX_ONLY = {"apk-test-router", "mumu-adb"}
 ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 PREFIX = "antigravity-"
+RESERVED = {"nul", "prn", "aux", "con", *(f"com{i}" for i in range(1, 10)),
+            *(f"lpt{i}" for i in range(1, 10))}
 
 
 def check(path, directory=False, missing=False):
@@ -85,8 +87,7 @@ def atomic_write(path, content, *, new=False):
 def valid_id(name):
     return (isinstance(name, str) and len(name) <= 64 and ID.fullmatch(name)
             and name not in CODEX_ONLY
-            and name not in {"nul", "prn", "aux", "con", *(f"com{i}" for i in range(1, 10)),
-                             *(f"lpt{i}" for i in range(1, 10))})
+            and name not in RESERVED)
 
 
 def adapter_name(name):
@@ -104,8 +105,9 @@ def guide(name, description):
             "$python = Join-Path $root 'tool\\python\\python.exe'\n"
             "Get-Content -LiteralPath (Join-Path $SkillDir 'SKILL.md') -Raw -Encoding UTF8\n```\n\n"
             "Resolve referenced scripts and resources from that original directory. "
-            "In shared examples use $root for the package root, $SkillDir for the skill directory, "
-            "and $python for the interpreter (invoke with & $python -I -B). "
+            "In shared examples substitute $root for $env:CODEX_INSTALL_DIR and $python for "
+            "$env:CODEX_PYTHON (invoke with & $python -I -B). Use $SkillDir for resources, "
+            "including paths expressed relative to the Codex skills directory. "
             "Keep all task authorization and file-boundary requirements of the source guide. "
             "Codex-specific environment setup, plugin and MCP configuration examples apply only inside Codex. "
             "Leave both clients' settings, credentials and extensions alone. "
@@ -120,24 +122,32 @@ def discover(source):
         name = entry.name
         if not valid_id(name):
             continue
-        if not stat.S_ISDIR(entry.lstat().st_mode) and not entry.is_symlink():
+        info = entry.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise ValueError(f"Linked portable skill entry: {entry}")
+        if not stat.S_ISDIR(info.st_mode):
             continue
         check(entry, directory=True)
         original = entry / "SKILL.md"
         if not check(original, missing=True):
             continue
-        with original.open(encoding="utf-8-sig") as stream:
-            first = stream.readline()
-            header = []
-            if first.rstrip() == "---":
-                for line in stream:
-                    if line.rstrip() == "---":
-                        break
-                    header.append(line)
-                else:
-                    header = []
         try:
-            meta = yaml.safe_load("".join(header))
+            with original.open("rb") as stream:
+                # Read front matter only. The maintained body may be long and is
+                # read by the client only after the user selects the skill.
+                if stream.readline(16).decode("utf-8-sig").strip() != "---":
+                    raise ValueError("missing front matter")
+                header = bytearray()
+                while len(header) < 65536:
+                    line = stream.readline(65536 - len(header))
+                    if line.rstrip() == b"---":
+                        break
+                    if not line:
+                        raise ValueError("unterminated front matter")
+                    header.extend(line)
+                else:
+                    raise ValueError("oversized front matter")
+            meta = yaml.safe_load(bytes(header).decode("utf-8"))
             description = meta.get("description") if isinstance(meta, dict) else None
             if not isinstance(description, str) or not description.strip():
                 raise ValueError("missing description")

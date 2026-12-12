@@ -13,7 +13,7 @@ $utf8 = New-Object Text.UTF8Encoding($false)
 $systemDir = [Environment]::SystemDirectory
 $trustedCmd = Join-Path $systemDir 'cmd.exe'
 $trustedEngine = Join-Path $systemDir 'WindowsPowerShell\v1.0\powershell.exe'
-$entry = ([string][char]0x542f + [char]0x52a8 + 'Codex.bat')
+$entry = ([string][char]0x542f + [char]0x52a8 + 'AI.bat')
 $maintenance = ([string][char]0x542f + [char]0x52a8 + 'Codex-' + [char]0x7ef4 + [char]0x62a4 + [char]0x6a21 + [char]0x5f0f + '.bat')
 function Invoke-OwnedSmokeProcess {
     param([Diagnostics.ProcessStartInfo]$StartInfo, [switch]$ExpectFailure, [int]$ExpectedExitCode = -1, [string]$InputText = '', [string]$InputPrompt = '',
@@ -317,7 +317,7 @@ function Test-BatPreflightHardening {
         }
     })
     $cases = @(
-        @{Name=$entry; Script='run-codex.ps1'; Args='--version'; Login=$false},
+        @{Name=$entry; Script='run-ai.ps1'; Args='--version'; Login=$false},
         @{Name=$maintenance; Script='run-codex.ps1'; Args='--version'; Login=$false},
         @{Name='检查隔离.bat'; Script='检查隔离.ps1'; Args='-PromptHostScan'; Login=$false},
         @{Name='检查login_json.bat'; Script='login-json.ps1'; Args='-NoProxyPrompt -Sequential'; Login=$true},
@@ -459,6 +459,7 @@ function Test-R4RepackExecutionPolicy {
         $probe = New-AutomationDirectory -Root $root -Path (Join-Path $owned ('policy-' + [Guid]::NewGuid().ToString('N')))
         Copy-Item -LiteralPath (Join-Path $root $bat) -Destination (Join-Path $probe $bat)
         Copy-Item -LiteralPath (Join-Path $root 'env.ps1') -Destination (Join-Path $probe 'env.ps1')
+        Copy-Item -LiteralPath (Join-Path $root 'run-ai.ps1') -Destination $probe
         Copy-Item -LiteralPath (Join-Path $root 'run-codex.ps1') -Destination (Join-Path $probe 'production-launcher.ps1')
         [IO.File]::WriteAllText((Join-Path $probe 'codex.exe'),'owned marker; never executed',$utf8)
         [IO.File]::WriteAllText((Join-Path $probe 'run-codex.ps1'),@'
@@ -836,7 +837,7 @@ spec.loader.exec_module(m)
 model = "portable-model-smoke"
 marker = "RELOCATED_NATIVE_CWD_" + uuid.uuid4().hex
 prompt = "Return the local synthetic acknowledgement."
-bat = fixture / "\u542f\u52a8Codex.bat"
+bat = fixture / "\u542f\u52a8AI.bat"
 ordinary(bat, False)
 
 def observed_cwd(body):
@@ -1169,7 +1170,7 @@ try {
     }
     Test-SemicolonLaunchers
     $manifest = Get-Content -LiteralPath (Join-Path $root 'tool/runtime-manifest.json') -Raw | ConvertFrom-Json
-    $relativeFiles = @('env.ps1','run-codex.ps1','tool/runtime-manifest.json','tool/portable-process.ps1','tool/portable-extension-toml.py',$entry,$maintenance)
+    $relativeFiles = @('env.ps1','run-ai.ps1','run-codex.ps1','tool/runtime-manifest.json','tool/portable-process.ps1','tool/portable-extension-toml.py',$entry,$maintenance)
     $relativeFiles += @($manifest.files.PSObject.Properties | ForEach-Object { $_.Name })
     foreach ($relative in $relativeFiles) {
         $source = Assert-AutomationPath -Root $root -Path (Join-Path $root $relative)
