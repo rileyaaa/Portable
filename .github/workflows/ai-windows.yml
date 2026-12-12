@@ -33,11 +33,11 @@ jobs:
           "output=$($p.output_dir)" >> $env:GITHUB_OUTPUT
       - name: Offline adapter and policy regressions
         run: |
-          foreach ($test in 'test_antigravity_menu','test_antigravity_skills','test_codex_manual_login','test_mode_copies','test_release_package','test_helper_relocation','test_login_json_http','test_login_url_contract') {
+          foreach ($test in 'test_candidate_windows_trace','test_antigravity_menu','test_antigravity_skills','test_codex_manual_login','test_mode_copies','test_release_package','test_helper_relocation','test_login_json_http','test_login_url_contract') {
             .\tool\python\python.exe -I -B -X utf8 "tests/$test.py"
             if ($LASTEXITCODE) { throw $test }
           }
-          foreach ($test in 'test_browser_login_flow','test_antigravity_core','test_auth_snapshot_type','test_auth_fresh_transition') {
+          foreach ($test in 'test_browser_login_flow','test_antigravity_core','test_auth_snapshot_type','test_auth_fresh_transition','test_launcher_argument_boundaries','test_runtime_preflight') {
             powershell -NoProfile -ExecutionPolicy Bypass -File "tests/$test.ps1"
             if ($LASTEXITCODE) { throw $test }
           }
@@ -57,7 +57,11 @@ jobs:
           BUILT: ${{ steps.build.outputs.output }}
         run: |
           python -X utf8 ci/ai-windows/readback.py
+      - name: Check native first install, inherited paths, host write notifications and blocked updates
+        timeout-minutes: 10
+        run: .\ci\ai-windows\host-writes.ps1
       - name: Real launcher and verified upstream executables
+        if: always() && env.AI_ROOT != ''
         id: native
         run: |
           Push-Location $env:AI_ROOT
