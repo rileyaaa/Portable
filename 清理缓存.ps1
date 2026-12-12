@@ -86,6 +86,7 @@ function Assert-PackagePath([string]$Path) {
 # 与启动器/账号检查共用包根独占文件锁：运行中的便携包不允许同时清缓存。
 $CleanupPackageFileLock = $null
 $CleanupBrowserFileLock = $null
+$CleanupGoogleLock = $null
 $CleanupPackageLockPath = Join-Path $Root '.codex-portable.instance.lock'
 Assert-PackagePath $CleanupPackageLockPath
 if (Test-Path -LiteralPath $CleanupPackageLockPath -PathType Leaf) {
@@ -108,6 +109,19 @@ try {
     )
 } catch {
     Write-Host "[安全终止] Codex 便携包正在运行，或无法安全创建包级锁文件；未清理任何文件。" -ForegroundColor Red
+    exit 2
+}
+# Only maintenance holds both locks. Launchers never acquire each other's lock.
+try {
+    $googleLockPath = Join-Path $Root '.antigravity.instance.lock'
+    Assert-PackagePath $googleLockPath
+    if (Test-Path -LiteralPath $googleLockPath) {
+        $item = Get-Item -LiteralPath $googleLockPath -Force -ErrorAction Stop
+        if ($item.PSIsContainer -or $item.LinkType -or ([string]$item.Mode).Contains('l')) { throw 'Unsafe lock' }
+    }
+    $CleanupGoogleLock = [IO.File]::Open($googleLockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+} catch {
+    Write-Host 'Antigravity 正在运行或状态锁不可用，未清理任何文件。' -ForegroundColor Red
     exit 2
 }
 # A browser task may run independently of Codex. Hold its own lock for the whole
@@ -539,6 +553,7 @@ function Get-PortableCleanupTargets {
         @('cache\npm\_cacache\content-v2\sha512','npm-content')
     )) {
         [pscustomobject]@{Relative=$target[0]; Kind=$target[1]}
+        [pscustomobject]@{Relative=('antigravity\' + $target[0]); Kind=$target[1]}
     }
     if (-not $KeepSkills) { [pscustomobject]@{Relative='home\skills'; Kind='explicit'} }
     if (-not $KeepWork) { [pscustomobject]@{Relative='work'; Kind='explicit'} }
@@ -666,7 +681,7 @@ function Format-CleanupRelativePath([string]$Path) {
 
 $targets = @(Get-PortableCleanupTargets -FullReset:$FullReset -KeepSkills:$PreserveSkills -KeepWork:$PreserveWork -KeepPlugins:$PreservePlugins)
 Write-Host ""
-Write-Host "Codex 便携包 - 缓存 / 运行残留清理" -ForegroundColor Cyan
+Write-Host "AI Portable - 缓存 / 运行残留清理" -ForegroundColor Cyan
 Write-Host '以下路径均相对于当前便携包。'
 Write-Host "本次清理范围："
 Write-Host ("  Skills  ：" + $(if ($PreserveSkills) {'保留'} else {'清理'}))
@@ -789,6 +804,7 @@ if ($errs -gt 0) { exit 1 }
 exit 0
 
 } finally {
+    if ($null -ne $CleanupGoogleLock) { $CleanupGoogleLock.Dispose() }
     if ($null -ne $CleanupBrowserFileLock) {
         try { $CleanupBrowserFileLock.Dispose() } catch {}
         $CleanupBrowserFileLock = $null

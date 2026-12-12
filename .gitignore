@@ -58,3 +58,10 @@ home/codex-runtime-instructions.generated.md
 __pycache__/
 *.pyc
 *.pyo
+
+# Google CLI user state and verified first-run installation are machine-local.
+/antigravity/
+/.antigravity.instance.lock
+/bin/agy.exe
+/bin/agy.exe.*
+/bin/.agy-*
