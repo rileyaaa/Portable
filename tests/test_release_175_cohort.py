@@ -22,7 +22,11 @@ SIMILAR = {
     "Version_History/Nested/AI_API_Get_Models_Cherry_Rules.bat",
     "tool/support/AI_API_Get_Models_Cherry_Rules.bat",
 }
-CORE = {
+BOOT_FILES = {
+    "启动Codex.bat", "tool/portable-process.ps1", "tool/portable-extension-toml.py",
+    "tool/python/python.exe", "login-json.ps1", "login-json-http.py",
+}
+CORE = BOOT_FILES | {
     "tool/portable-adb.py", "tool/android/platform-tools/adb.exe", "env.ps1", "run-codex.ps1",
     "tool/runtime-manifest.json",
     "Version_History/YOLO mode专用包-env.ps1", "Version_History/YOLO mode专用包-run-codex.ps1",
@@ -120,7 +124,7 @@ class CohortTests(unittest.TestCase):
 
     def cli(self, version="0.175.0", check=True):
         args = ["--check"] if check else []
-        return subprocess.run([sys.executable, "-B", str(self.root / "tool/package-release.py"),
+        return subprocess.run([sys.executable, "-B", "-X", "utf8", str(self.root / "tool/package-release.py"),
                                *args, "--version", f"v{version}-portable.1"],
                               cwd=self.workspace, capture_output=True, timeout=30)
 
@@ -161,7 +165,7 @@ class CohortTests(unittest.TestCase):
         self.assertFalse((self.root / "tmp").exists())
 
     def test_actual_required_entries_fail_check_and_build_before_output(self):
-        for missing in ("tool/portable-adb.py", "tool/android/platform-tools/adb.exe",
+        for missing in (*sorted(BOOT_FILES), "tool/portable-adb.py", "tool/android/platform-tools/adb.exe",
                         "Version_History/YOLO mode专用包-run-codex.ps1",
                         "Version_History/AI account format conversion/app/converter.js"):
             with self.subTest(missing=missing):
@@ -228,6 +232,18 @@ class CohortTests(unittest.TestCase):
         self.assertEqual(out.returncode, 1, out.stderr)
         self.assertIn(b"Unhydrated Git LFS pointer", out.stderr)
         self.assertFalse((self.root / "tmp").exists())
+
+    def test_matching_inventory_and_archive_cannot_both_omit_launcher(self):
+        path = self.workspace / "synthetic-no-launcher.zip"
+        names = sorted((CORE | release.RUNTIME_FILES) - {"启动Codex.bat"})
+        with zipfile.ZipFile(path, "w") as z:
+            for name in names:
+                z.writestr("Codex/" + name, b"fixture")
+        files = {name: {"size": 7, "sha256": hashlib.sha256(b"fixture").hexdigest()}
+                 for name in names}
+        release.verify_zip(path, files, codex_version="0.172.0")
+        with self.assertRaisesRegex(ValueError, "Missing required 0.175 customer entries: 启动Codex[.]bat"):
+            release.verify_zip(path, files, codex_version="0.175.0")
 
     def test_independent_archive_member_gate_refuses_injected_legacy(self):
         path = self.workspace / "one-inert-member-negative-fixture.zip"

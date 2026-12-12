@@ -63,6 +63,8 @@ CHERRY_LEGACY = "Version_History/AI_API_Get_Models_Cherry_Rules.bat"
 CHERRY_EXCLUDED_CODEX_VERSION = "0.175.0"
 CHERRY_EXCLUDED_REASON = "Legacy optional Cherry helper omitted from the reviewed 0.175 customer cohort."
 REQUIRED_175_CUSTOMER_ENTRIES = RUNTIME_FILES | {
+    "启动Codex.bat", "tool/portable-process.ps1", "tool/portable-extension-toml.py",
+    "tool/python/python.exe", "login-json.ps1", "login-json-http.py",
     "tool/runtime-manifest.json", "env.ps1", "run-codex.ps1",
     "Version_History/AI account format conversion/index.html",
     "Version_History/AI account format conversion/app/app.js",
