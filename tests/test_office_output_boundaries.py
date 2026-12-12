@@ -20,6 +20,24 @@ SAFETY = "home/skills/pdf/scripts/portable_safety.py"
 HELPERS = "home/skills/pptx/scripts/office/helpers/__init__.py"
 
 
+def write_docx_inventory(archive, *, strict=False, omit=None):
+    mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    declaration = (f'<Default Extension="xml" ContentType="{mime}"/>' if strict else
+                   f'<Override PartName="/word/document.xml" ContentType="{mime}"/>')
+    relation = ("http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument" if strict else
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument")
+    target = "/word/document.xml" if strict else "word/document.xml"
+    if omit != "[Content_Types].xml":
+        archive.writestr("[Content_Types].xml",
+                         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                         f'{declaration}</Types>')
+    if omit != "_rels/.rels":
+        archive.writestr("_rels/.rels",
+                         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                         f'<Relationship Id="rId1" Type="{relation}" Target="{target}"/></Relationships>')
+
+
 class OfficeOutputBoundaryTests(unittest.TestCase):
     def setUp(self):
         for entry in (*reversed(ROOT.parents), ROOT):
@@ -96,8 +114,9 @@ class OfficeOutputBoundaryTests(unittest.TestCase):
                      'wordprocessingml/2006/main"><w:body>')
         xml_end = '</w:body></w:document>'
 
-        def write_docx(target, changed):
+        def write_docx(target, changed, omit=None):
             with ZipFile(target, 'w') as archive:
+                write_docx_inventory(archive, omit=omit)
                 body = '<w:ins><w:r><w:t>fixture</w:t></w:r></w:ins>' if changed else '<w:p/>'
                 archive.writestr('word/document.xml', xml_start + body + xml_end)
 
@@ -106,7 +125,8 @@ class OfficeOutputBoundaryTests(unittest.TestCase):
         original = source.read_bytes()
         previous = output.read_bytes()
         verify = self.source_function(script, '_assert_no_tracked_changes',
-                                     dict(Path=Path, ZipFile=ZipFile, ElementTree=ElementTree))
+                                     dict(Path=Path, ZipFile=ZipFile, ElementTree=ElementTree,
+                                          opc_target=self.helpers.opc_target))
         platform_process = SimpleNamespace(TimeoutExpired=TimeoutError)
         invocation_result = dict(returncode=0, rewrite=False)
 
@@ -114,7 +134,7 @@ class OfficeOutputBoundaryTests(unittest.TestCase):
             staged = Path(command[-1])
             self.assertNotIn(staged, [source, output])
             if invocation_result['rewrite']:
-                write_docx(staged, False)
+                write_docx(staged, False, invocation_result.get("omit"))
             return SimpleNamespace(returncode=invocation_result['returncode'], stderr='fixture')
 
         platform_process.run = invoke
@@ -134,6 +154,16 @@ class OfficeOutputBoundaryTests(unittest.TestCase):
         self.assertIn('LibreOffice failed', accept(source, output)[1])
         self.assertEqual(output.read_bytes(), previous)
         invocation_result['returncode'] = 0
+        fresh = self.package / "new.docx"
+        for missing in ("[Content_Types].xml", "_rels/.rels"):
+            invocation_result["omit"] = missing
+            for destination in (source, output, fresh):
+                with self.subTest(missing=missing, destination=destination):
+                    self.assertIn("Invalid DOCX document part inventory", accept(source, destination)[1])
+                    self.assertEqual(source.read_bytes(), original)
+                    self.assertEqual(output.read_bytes(), previous)
+                    self.assertFalse(fresh.exists())
+        invocation_result.pop("omit")
         self.assertIn('Successfully', accept(source, output)[1])
         verify(output)
         self.assertEqual(source.read_bytes(), original)
@@ -534,6 +564,78 @@ class OfficeOutputBoundaryTests(unittest.TestCase):
                 self.assertTrue(path.is_dir())
             else:
                 self.assertEqual(path.read_bytes(), content)
+
+
+class DocxVerificationTests(unittest.TestCase):
+    script = "home/skills/docx/scripts/accept_changes.py"
+
+    def test_remaining_revisions_in_document_and_header(self):
+        import io
+        helper = ROOT / "home/skills/docx/scripts/office/helpers/__init__.py"
+        spec = importlib.util.spec_from_file_location("docx_helpers", helper)
+        helpers = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(helpers)
+        check = OfficeOutputBoundaryTests.source_function(
+            self.script, "_assert_no_tracked_changes",
+            dict(Path=Path, ZipFile=ZipFile, ElementTree=ElementTree, opc_target=helpers.opc_target))
+        w14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+        changes = ["w:tblGridChange", "w:tblPrExChange", "w14:conflictIns", "w14:conflictDel"]
+        changes += [prefix + action + "Range" + edge
+                    for prefix, actions in (("w:customXml", ("Ins", "Del", "MoveFrom", "MoveTo")),
+                                            ("w14:customXmlConflict", ("Ins", "Del")))
+                    for action in actions for edge in ("Start", "End")]
+        for ns in ("http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+                   "http://purl.oclc.org/ooxml/wordprocessingml/main"):
+            for change in [None, *changes]:
+                with self.subTest(ns=ns, change=change):
+                    data = io.BytesIO()
+                    decl = f'xmlns:w="{ns}" xmlns:w14="{w14}" xmlns:x="urn:other"'
+                    with ZipFile(data, "w") as archive:
+                        write_docx_inventory(archive, strict="purl.oclc.org" in ns)
+                        for part, tag in (("document", "document"), ("header1", "hdr")):
+                            marker = "<x:tblGridChange/><x:conflictIns/><w14:conflictMode/>"
+                            if change and (part == "header1") == change.startswith("w14:"):
+                                marker = f"<{change}/>"
+                            archive.writestr(f"word/{part}.xml", f"<w:{tag} {decl}>{marker}</w:{tag}>")
+                    if change:
+                        with self.assertRaisesRegex(ValueError, "Tracked changes remain"):
+                            check(data)
+                    else:
+                        check(data)
+
+    def test_macro_requires_success_and_profile(self):
+        for code, created, ok in [(7, False, False), (7, True, False), (0, False, False), (0, True, True)]:
+            with self.subTest(code=code, created=created):
+                profile = mock.MagicMock()
+                folder = profile / "user" / "basic" / "Standard"
+                macro = folder / "Module1.xba"
+                macro.exists.return_value = folder.exists.return_value = False
+                folder.is_dir.return_value = created
+                proc = mock.Mock()
+                proc.run.return_value.returncode = code
+                setup = OfficeOutputBoundaryTests.source_function(
+                    self.script, "_setup_libreoffice_macro",
+                    dict(Path=Path, subprocess=proc, get_soffice_env=dict,
+                         get_soffice_executable=lambda: "fixture", ACCEPT_CHANGES_MACRO="fixture"))
+                self.assertEqual(setup(profile), ok)
+                self.assertEqual(macro.write_text.call_count, int(ok))
+                folder.mkdir.assert_not_called()
+
+    def test_cli_exit_not_derived_from_filename(self):
+        import argparse
+        tree = ast.parse((ROOT / self.script).read_text(encoding="utf-8"))
+        entry = next(n for n in tree.body if isinstance(n, ast.If) and "__name__" in ast.unparse(n.test))
+        program = compile(ast.Module(body=[entry], type_ignores=[]), self.script, "exec")
+        with mock.patch.object(sys, "argv", ["accept_changes", "Errors.docx", "ok.docx"]):
+            accept = mock.Mock(return_value=(None, "Successfully accepted all tracked changes: Errors.docx"))
+            env = dict(__name__="__main__", argparse=argparse, accept_changes=accept, print=mock.Mock())
+            exec(program, env)
+            accept.return_value = (None, "Error: Failed to setup LibreOffice macro")
+            with self.assertRaises(SystemExit) as exit_code:
+                exec(program, env)
+            self.assertEqual(exit_code.exception.code, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

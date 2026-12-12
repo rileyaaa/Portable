@@ -12,7 +12,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
-from office.helpers import portable_temporary_directory, resolve_portable_path
+from office.helpers import opc_target, portable_temporary_directory, resolve_portable_path
 from office.soffice import get_soffice_env, get_soffice_executable
 
 logger = logging.getLogger(__name__)
@@ -98,11 +98,54 @@ def _assert_no_tracked_changes(path: Path) -> None:
     )
     revision_tags = {"ins", "del", "delText", "delInstrText", "moveFrom", "moveTo",
                      "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart",
-                     "moveToRangeEnd", "cellIns", "cellDel", "cellMerge", "numberingChange"}
+                     "moveToRangeEnd", "cellIns", "cellDel", "cellMerge", "numberingChange",
+                     "tblGridChange", "tblPrExChange",
+                     "customXmlInsRangeStart", "customXmlInsRangeEnd",
+                     "customXmlDelRangeStart", "customXmlDelRangeEnd",
+                     "customXmlMoveFromRangeStart", "customXmlMoveFromRangeEnd",
+                     "customXmlMoveToRangeStart", "customXmlMoveToRangeEnd"}
+    conflicts = {
+        "{http://schemas.microsoft.com/office/word/2010/wordml}" + tag
+        for tag in ("conflictIns", "conflictDel", "customXmlConflictInsRangeStart",
+                    "customXmlConflictInsRangeEnd", "customXmlConflictDelRangeStart",
+                    "customXmlConflictDelRangeEnd")
+    }
     with ZipFile(path) as archive:
         names = archive.namelist()
-        if len(names) != len(set(names)) or "word/document.xml" not in names:
+        required = {"[Content_Types].xml", "_rels/.rels", "word/document.xml"}
+        if len(names) != len(set(names)) or not required.issubset(names):
             raise ValueError("Invalid DOCX document part inventory")
+
+        # A ZIP with just the Word part may look clean but cannot reopen as a DOCX.
+        ct = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+        rel = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+        with archive.open("[Content_Types].xml") as part:
+            types = ElementTree.parse(part).getroot()
+        with archive.open("_rels/.rels") as part:
+            links = ElementTree.parse(part).getroot()
+
+        def content_type(name):
+            entries = [item for item in types.findall(ct + "Override")
+                       if item.get("PartName", "").lower() == "/" + name]
+            if not entries:
+                entries = [item for item in types.findall(ct + "Default")
+                           if item.get("Extension", "").lower() == name.rsplit(".", 1)[-1]]
+            return entries[0].get("ContentType", "").lower() if len(entries) == 1 else ""
+
+        if (types.tag != ct + "Types"
+                or content_type("_rels/.rels") != "application/vnd.openxmlformats-package.relationships+xml"
+                or content_type("word/document.xml") !=
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"):
+            raise ValueError("Invalid DOCX content types")
+        document_types = {
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
+            "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument",
+        }
+        main = [item for item in links.findall(rel + "Relationship") if item.get("Type") in document_types]
+        if (links.tag != rel + "Relationships" or len(main) != 1 or not main[0].get("Id")
+                or main[0].get("TargetMode", "Internal") != "Internal"
+                or opc_target(main[0].get("Target", ""), "") != "word/document.xml"):
+            raise ValueError("Invalid DOCX main document relationship")
         for name in names:
             if not name.startswith("word/") or not name.endswith(".xml"):
                 continue
@@ -116,6 +159,8 @@ def _assert_no_tracked_changes(path: Path) -> None:
                 for event, node in events:
                     if event != "end":
                         continue
+                    if node.tag in conflicts:
+                        raise ValueError(f"Tracked changes remain in {name}")
                     for namespace in namespaces:
                         if node.tag.startswith(namespace):
                             local = node.tag[len(namespace):]
@@ -132,7 +177,7 @@ def _setup_libreoffice_macro(profile_path: Path) -> bool:
         return True
 
     if not macro_dir.exists():
-        subprocess.run(
+        initialized = subprocess.run(
             [
                 get_soffice_executable(),
                 "--headless",
@@ -144,7 +189,8 @@ def _setup_libreoffice_macro(profile_path: Path) -> bool:
             check=False,
             env=get_soffice_env(),
         )
-        macro_dir.mkdir(parents=True, exist_ok=True)
+        if initialized.returncode or not macro_dir.is_dir():
+            return False
 
     try:
         macro_file.write_text(ACCEPT_CHANGES_MACRO)
@@ -167,5 +213,5 @@ if __name__ == "__main__":
     _, message = accept_changes(args.input_file, args.output_file)
     print(message)
 
-    if "Error" in message:
+    if message.startswith("Error:"):
         raise SystemExit(1)
