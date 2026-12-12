@@ -24,6 +24,12 @@ from pathlib import Path
 
 import defusedxml.minidom
 from defusedxml import ElementTree
+
+if sys.flags.isolated:
+    if __name__ == "__main__":
+        from _portable_skill import bind
+        bind(__file__)
+
 from office.helpers import SLIDE_REL_TYPE, opc_target, portable_file, portable_subprocess_env, portable_temporary_directory, resolve_portable_path, safe_extract
 from office.soffice import run_soffice
 from PIL import Image, ImageDraw, ImageFont

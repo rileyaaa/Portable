@@ -25,6 +25,7 @@ SIMILAR = {
 BOOT_FILES = {
     "启动Codex.bat", "tool/portable-process.ps1", "tool/portable-extension-toml.py",
     "tool/python/python.exe", "login-json.ps1", "login-json-http.py",
+    "tool/python/_portable_skill.py", "tool/python/python314._pth",
 }
 CORE = BOOT_FILES | {
     "tool/portable-adb.py", "tool/android/platform-tools/adb.exe", "env.ps1", "run-codex.ps1",

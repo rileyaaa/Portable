@@ -1,8 +1,22 @@
 import sys
 
-from pdf2image import convert_from_path
+try:
+    from pdf2image import convert_from_path
+except ModuleNotFoundError as exc:
+    if __name__ != "__main__" or not sys.flags.isolated or exc.name != "pdf2image":
+        raise
+    from importlib.util import find_spec
+    if find_spec("pdf2image") is not None:
+        raise
+    raise SystemExit("Missing optional package-local PDF dependency: pdf2image") from None
 
 
+
+
+if sys.flags.isolated:
+    if __name__ == "__main__":
+        from _portable_skill import bind
+        bind(__file__)
 
 from portable_safety import PortablePathError, portable_root, prepare_output_dir, resolve_inside
 

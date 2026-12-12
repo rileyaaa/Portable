@@ -2,6 +2,12 @@ from dataclasses import dataclass
 import json
 import sys
 
+
+if sys.flags.isolated:
+    if __name__ == "__main__":
+        from _portable_skill import bind
+        bind(__file__)
+
 from portable_safety import PortablePathError, resolve_inside
 
 

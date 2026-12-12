@@ -14,7 +14,21 @@ Usage: python extract_form_structure.py <input.pdf> <output.json>
 
 import json
 import sys
-import pdfplumber
+try:
+    import pdfplumber
+except ModuleNotFoundError as exc:
+    if __name__ != "__main__" or not sys.flags.isolated or exc.name != "pdfplumber":
+        raise
+    from importlib.util import find_spec
+    if find_spec("pdfplumber") is not None:
+        raise
+    raise SystemExit("Missing optional package-local PDF dependency: pdfplumber") from None
+
+
+if sys.flags.isolated:
+    if __name__ == "__main__":
+        from _portable_skill import bind
+        bind(__file__)
 
 from portable_safety import PortablePathError, prepare_output_file, resolve_inside
 

@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 import zipfile
+
+
+if sys.flags.isolated:
+    if __name__ == "__main__":
+        from _portable_skill import bind
+        bind(__file__)
 
 from helpers import _is_reparse, _reject_reparse_chain, ensure_portable_tree_no_reparse, resolve_portable_path, rezip, safe_extract
 

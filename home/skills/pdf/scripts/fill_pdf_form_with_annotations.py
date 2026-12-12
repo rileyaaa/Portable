@@ -1,8 +1,22 @@
 import json
 import sys
 
-from pypdf import PdfReader, PdfWriter
+try:
+    from pypdf import PdfReader, PdfWriter
+except ModuleNotFoundError as exc:
+    if __name__ != "__main__" or not sys.flags.isolated or exc.name != "pypdf":
+        raise
+    from importlib.util import find_spec
+    if find_spec("pypdf") is not None:
+        raise
+    raise SystemExit("Missing optional package-local PDF dependency: pypdf") from None
 from pypdf.annotations import FreeText
+
+
+if sys.flags.isolated:
+    if __name__ == "__main__":
+        from _portable_skill import bind
+        bind(__file__)
 
 from portable_safety import PortablePathError, prepare_output_file, resolve_inside
 

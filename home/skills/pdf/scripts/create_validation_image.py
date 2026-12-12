@@ -3,6 +3,12 @@ import sys
 
 from PIL import Image, ImageDraw
 
+
+if sys.flags.isolated:
+    if __name__ == "__main__":
+        from _portable_skill import bind
+        bind(__file__)
+
 from portable_safety import PortablePathError, prepare_output_file, resolve_inside
 
 

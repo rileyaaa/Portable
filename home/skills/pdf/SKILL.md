@@ -8,6 +8,8 @@ license: Proprietary. LICENSE.txt has complete terms
 
 > **Codex Portable tool rule:** use package-local qpdf, Poppler, Tesseract, and Python dependencies. If a required package-local tool is missing, report it and request approval for a package-local install; do not fall back to host/global tools.
 
+> **Default package:** The bundled scripts are not all installed PDF capabilities. Six require optional dependencies: `pypdf` (`check_fillable_fields.py`, `extract_form_field_info.py`, `fill_fillable_fields.py`, `fill_pdf_form_with_annotations.py`), `pdfplumber` (`extract_form_structure.py`), or `pdf2image` and package-local Poppler (`convert_pdf_to_images.py`). The JSON bounding-box checker needs none of those extras. The validation-image helper uses bundled Pillow.
+
 > **Portable paths:** bundled path helpers derive the package root from their own script location and ignore an inherited `CODEX_INSTALL_DIR`. Keep inputs, outputs, and temporary files inside that package; do not use `..` or linked paths. Moving the complete package must not redirect work to an old installation. External task files require authorization and a package-local working copy before using these helpers.
 
 ## Overview
@@ -238,7 +240,7 @@ pdftk input.pdf rotate 1east output rotated.pdf
 
 ### Extract Text from Scanned PDFs
 ```python
-# Portable dependencies: provision `pytesseract` and `pdf2image` with package-root `tool\setup-tools.ps1`; do not install into host/global Python.
+# Optional: requires approved package-local pytesseract, Tesseract, pdf2image and Poppler.
 import pytesseract
 from pdf2image import convert_from_path
 

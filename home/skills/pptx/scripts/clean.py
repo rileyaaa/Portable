@@ -25,6 +25,12 @@ import defusedxml.minidom
 from defusedxml.common import DefusedXmlException
 from xml.parsers.expat import ExpatError
 
+
+if sys.flags.isolated:
+    if __name__ == "__main__":
+        from _portable_skill import bind
+        bind(__file__)
+
 from office.helpers import SLIDE_REL_TYPE, ensure_portable_tree_no_reparse, opc_target, rels_source_part
 
 

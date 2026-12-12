@@ -33,6 +33,12 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+
+if sys.flags.isolated:
+    if __name__ == "__main__":
+        from _portable_skill import bind
+        bind(__file__)
+
 from office.helpers import ensure_portable_tree_no_reparse, portable_temp_dir, resolve_portable_path, rezip, safe_extract
 
 MINIMAL_SLIDE_XML = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
