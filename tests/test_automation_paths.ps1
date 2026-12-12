@@ -138,10 +138,13 @@ try {
             Assert-Test ([IO.File]::Exists($stateFile)) 'Rejected full cleanup must retain browser state.'
         } finally { $browserLock.Dispose() }
         & $shell -NoProfile -NonInteractive -File $cleaner -Yes | Out-Null
-        Assert-Test ($LASTEXITCODE -eq 0) 'Full cache cleaner must succeed when the browser exits.'
-        Assert-Test (-not [IO.Directory]::Exists($state.Root)) 'Manual cache cleanup must remove persistent browser data.'
-        Assert-Test ([IO.File]::Exists((Join-Path $fixtureWork 'keep.txt'))) 'Default cleanup must preserve work.'
-        Assert-Test ([IO.File]::Exists((Join-Path $fixtureHome 'auth.json'))) 'Default cleanup must preserve Codex authentication.'
+        Assert-Test ($LASTEXITCODE -eq 0) 'Default cleanup must succeed when the browser exits.'
+        Assert-Test ([IO.File]::ReadAllText($stateFile) -ceq 'retained between tasks') 'Default cleanup changed browser state.'
+        & $shell -NoProfile -NonInteractive -File $cleaner -CleanAll -PreserveWork -Yes | Out-Null
+        Assert-Test ($LASTEXITCODE -eq 0) 'Explicit reset failed.'
+        Assert-Test (-not [IO.Directory]::Exists($state.Root)) 'Explicit reset must remove persistent browser data.'
+        Assert-Test ([IO.File]::Exists((Join-Path $fixtureWork 'keep.txt'))) 'PreserveWork must retain work.'
+        Assert-Test ([IO.File]::Exists((Join-Path $fixtureHome 'auth.json'))) 'Reset must preserve Codex authentication.'
         Write-Output 'PASS complete Windows cache cleanup and protected user state'
     } else { Write-Output 'SKIP complete cache-cleaner execution: requires Windows path semantics' }
     foreach ($name in @('desktop.ps1','desktop-worker.ps1','start-browser.ps1')) {

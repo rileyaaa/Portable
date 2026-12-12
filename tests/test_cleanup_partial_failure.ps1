@@ -111,7 +111,31 @@ with Path(output).open("xb") as target:
     Assert-Case ($exit -eq 0 -and [IO.File]::Exists($cookie) -and [IO.File]::Exists($log) -and
         [IO.File]::ReadAllText($config) -ceq 'sandbox_mode = "danger-full-access"') 'Preview changed existing content.'
     Assert-Persistent
-    $exit=Run-Cleaner '-Yes'
+    # Default cleanup must exercise an actually selected rebuildable cache leaf,
+    # not treat sessions, cookies, logs or a busy tmp directory as disposable.
+    $PartialOptions = '-Yes -CleanAll -PreserveWork -PreserveSkills -PreservePlugins'
+    if (-not $BaselineCommit) {
+        $rebuildable=Put-FixtureFile 'cache\pycache\synthetic.cpython-314.pyc' 'synthetic bytecode cache, never executed'
+        $session=Put-FixtureFile 'home\sessions\synthetic.jsonl' 'synthetic local session'
+        $history=Put-FixtureFile 'home\history.jsonl' 'synthetic local history'
+        $defaultBefore=@{}
+        foreach ($path in @($config,$work,$skills,$plugins,$market,$cookie,$log,$session,$history)) {
+            $defaultBefore[$path]=[IO.File]::ReadAllText($path)
+        }
+        $exit=Run-Cleaner '-WhatIf'
+        Assert-Case ($exit -eq 0 -and [IO.File]::Exists($rebuildable)) 'Default preview removed rebuildable cache.'
+        $exit=Run-Cleaner '-Yes'
+        Assert-Case ($exit -eq 0 -and -not [IO.File]::Exists($rebuildable) -and [IO.File]::Exists($blocked)) 'Default cleanup did not remove only selected cache.'
+        foreach ($path in $defaultBefore.Keys) {
+            Assert-Case ([IO.File]::Exists($path) -and [IO.File]::ReadAllText($path) -ceq $defaultBefore[$path]) 'Default cleanup changed persistent state.'
+        }
+        Assert-Persistent
+        Write-Output 'PASS default cleanup removes selected rebuildable cache and preserves sessions, history, config, browser state and user assets'
+    }
+    # The locked tmp file belongs only to the explicit full-reset scope.
+    # Keep the old default invocation solely for the historical negative control.
+    $partialInvocation = if ($BaselineCommit) { '-Yes' } else { $PartialOptions }
+    $exit=Run-Cleaner $partialInvocation
     if ($BaselineCommit) {
         Assert-Case ($exit -ne 0 -and -not [IO.File]::Exists($config) -and [IO.File]::Exists($cookie) -and [IO.File]::Exists($log)) 'Previous deletion failure did not abort before bootstrap.'
         Assert-Persistent
@@ -122,10 +146,10 @@ with Path(output).open("xb") as target:
     Assert-Case (-not [IO.File]::Exists($cookie) -and -not [IO.File]::Exists($log)) 'Independent later cache items were not processed.'
     Assert-Bootstrap
     Assert-Persistent
-    foreach ($path in @($work,$skills,$plugins,$market)) {Assert-Case ([IO.File]::Exists($path)) 'Default cleanup removed preserved user assets.'}
-    Write-Output 'PASS actual partial deletion reports failure, finishes independent safe items, restores bootstrap and preserves user assets'
+    foreach ($path in @($work,$skills,$plugins,$market)) {Assert-Case ([IO.File]::Exists($path)) 'Explicit cleanup ignored the preserve switches.'}
+    Write-Output 'PASS explicit partial reset reports failure, finishes independent safe items, restores bootstrap and honors preserve switches'
     $locked.Dispose(); $locked=$null
-    $exit=Run-Cleaner '-Yes'
+    $exit=Run-Cleaner $PartialOptions
     Assert-Case ($exit -eq 0 -and -not [IO.File]::Exists($blocked)) 'Existing cleanup cannot recover after release of busy file.'
     Assert-Bootstrap
     Assert-Persistent

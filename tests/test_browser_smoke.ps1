@@ -251,9 +251,10 @@ function Invoke-SmokeStartupChild {
         if ((Split-Path -Parent $temp) -ine $startup -or
             @(Get-ChildItem -LiteralPath $temp -Force).Count -ne 0 -or
             $CleanerInputFingerprint -cnotmatch '^[0-9a-f]{64}$' -or
-            $NativeArguments.Count -ne 6 -or
+            $NativeArguments.Count -ne 8 -or
             ($NativeArguments[0..3] -join ' ') -cne '-NoProfile -ExecutionPolicy Bypass -File' -or
-            $NativeArguments[5] -cne $(if ($Idle) {'-WhatIf'} else {'-Yes'})) {
+            $NativeArguments[5] -cne '-CleanAll' -or $NativeArguments[6] -cne '-PreserveWork' -or
+            $NativeArguments[7] -cne $(if ($Idle) {'-WhatIf'} else {'-Yes'})) {
             throw 'Unproved release cleaner startup or exact input.'
         }
         foreach ($name in @('TEMP','TMP','TMPDIR')) {
@@ -407,7 +408,7 @@ if ($StartupControlSchedule -or $StartupControlDeadline -or $StartupCleanerFixtu
                 $previewEntry = Assert-AutomationPath -Root $previewRoot -Path (Join-Path $previewRoot '清理缓存.ps1')
             }
             Invoke-SmokeStartupChild -Engine $engine -Phase $phase -Idle -NativeArguments @(
-                '-NoProfile','-ExecutionPolicy','Bypass','-File',$previewEntry,'-WhatIf'
+                '-NoProfile','-ExecutionPolicy','Bypass','-File',$previewEntry,'-CleanAll','-PreserveWork','-WhatIf'
             ) -CleanerPreviewDeadline ($anchor+$schedule[$index+1]) -CleanerInputFingerprint $StartupCleanerInputFingerprint
         } else {
             Wait-StartupControlUntil $plannedStart
@@ -681,7 +682,7 @@ module.exports = async ({context}) => ({
         $cleanerFingerprint = Copy-SmokeCleanerInput $fixture
     }
     Invoke-SmokeStartupChild -Engine $engine -Phase 'cleaner' -NativeArguments @(
-        '-NoProfile','-ExecutionPolicy','Bypass','-File',$cleaner,'-Yes') -CleanerInputFingerprint $cleanerFingerprint
+        '-NoProfile','-ExecutionPolicy','Bypass','-File',$cleaner,'-CleanAll','-PreserveWork','-Yes') -CleanerInputFingerprint $cleanerFingerprint
     if (Test-Path -LiteralPath $browserState) { throw 'Cache cleaner retained browser state.' }
     if ($cleanerFingerprint -and (Test-Path -LiteralPath $tempInput)) { throw 'Cache cleaner retained the matched tmp input.' }
     if (-not (Test-Path -LiteralPath $screenshot)) { throw 'Cache cleaner removed preserved work output.' }

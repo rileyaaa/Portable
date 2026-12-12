@@ -434,7 +434,8 @@ function Test-CleanupPlanFailure([string]$PackageRoot, [string]$Sentinel) {
         try { $null = Get-ChildItem -LiteralPath $blocked -Force -ErrorAction Stop }
         catch { $denied = $_.CategoryInfo.Category -in @('PermissionDenied','SecurityError') }
         if (-not $denied) { throw 'Owned ACL negative control did not produce Access Denied' }
-        foreach ($arg in @('-WhatIf','-Yes')) {
+        # Only an explicit reset selects home and tmp in these owned fixtures.
+        foreach ($arg in @('-CleanAll -PreserveWork -WhatIf','-CleanAll -PreserveWork -Yes')) {
             $start.Arguments = '/d /s /c ""' + $bat + '" ' + $arg + '"'
             $output = Invoke-OwnedSmokeProcess -StartInfo $start -ExpectFailure -ExpectedExitCode 1
             if ($output -notmatch 'CLEANUP_PLAN_FAILED rows=0' -or
@@ -445,9 +446,9 @@ function Test-CleanupPlanFailure([string]$PackageRoot, [string]$Sentinel) {
     } finally {
         Set-Acl -LiteralPath $blocked -AclObject $originalAcl
     }
-    $start.Arguments = '/d /s /c ""' + $bat + '" -Yes"'
+    $start.Arguments = '/d /s /c ""' + $bat + '" -CleanAll -PreserveWork -Yes"'
     $null = Invoke-OwnedSmokeProcess -StartInfo $start
-    if ([IO.Directory]::Exists($blocked) -or [IO.File]::Exists($Sentinel)) { throw 'Normal cleanup did not remove owned test residue' }
+    if ([IO.Directory]::Exists($blocked) -or [IO.File]::Exists($Sentinel)) { throw 'Explicit reset did not remove owned test residue' }
     Write-Output 'R3_CLEANUP_PLAN=PASS access_denied_preview=1 access_denied_execute=1 empty_plan_exit1=2 normal_cleanup_exit0=1'
 }
 
@@ -758,7 +759,7 @@ print("R3_OPENPYXL_TMP=PASS actual_writer=1 package_tmp=1 workbook_readback=1")
         }
     }
     Test-CleanupPlanFailure -PackageRoot $aux -Sentinel $sentinel
-    # The preceding function ran the real cleanup BAT with -Yes successfully.
+    # The preceding function ran the real cleanup BAT with an explicit reset.
     if (-not [IO.File]::Exists($workbook) -or (Get-FileHash -LiteralPath $workbook -Algorithm SHA256).Hash -cne $workbookHash -or
         [IO.File]::Exists($openpyxlResidue)) {
         throw 'Actual cleanup must retain the root workbook byte-for-byte and remove the package tmp residue.'

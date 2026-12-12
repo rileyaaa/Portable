@@ -124,16 +124,20 @@ function Test-R4Cleanup {
     $legacy = "[mcp_servers.synthetic]`ncommand = 'never-executed'`n"
     [IO.File]::WriteAllText((Join-Path $package 'home/config.toml'),$legacy,$utf8)
     $null = Invoke-R4Bat $package '清理缓存.bat' '-Yes'
+    Assert-R4 ([IO.File]::ReadAllText((Join-Path $package 'home/config.toml')) -ceq $legacy) 'default cleanup rewrote configuration'
+    Assert-R4 ([IO.File]::ReadAllText($cache) -ceq 'synthetic cache') 'default cleanup deleted unknown cache content'
+    $bytecode = Join-Path (New-AutomationDirectory -Root $root -Path (Join-Path $package 'cache/pycache')) 'sample.cpython-314.pyc'
+    [IO.File]::WriteAllText($bytecode,'synthetic bytecode fixture',$utf8)
+    $null = Invoke-R4Bat $package '清理缓存.bat' '-PreserveSkills -Yes'
+    Assert-R4 (-not [IO.File]::Exists($bytecode) -and [IO.File]::Exists($cache)) 'preserve-only cleanup did not select just the recognized cache'
+    Assert-R4 ([IO.File]::Exists($work) -and (Get-FileHash -LiteralPath $work).Hash -ceq $workHash) 'PreserveSkills authorized unrelated work deletion'
+    $null = Invoke-R4Bat $package '清理缓存.bat' '-CleanAll -PreserveWork -Yes'
+    Assert-R4 (-not [IO.File]::Exists($cache)) 'explicit reset retained the selected cache'
     foreach ($leaf in $persisted) {
         Assert-R4 ([IO.File]::ReadAllText((Join-Path $package $leaf)) -ceq ('synthetic:'+$leaf)) ('persistent configuration lost: '+$leaf)
     }
     Assert-R4 ([IO.File]::ReadAllText((Join-Path $package 'home/portable-extensions.legacy.toml')) -ceq $legacy) 'legacy extension source lost before migration'
     Assert-R4 ([IO.File]::ReadAllText((Join-Path $package 'home/config.toml')) -match 'sandbox_mode = "read-only"') 'safe bootstrap not restored'
-    # Restore the original cache-residue fixture for the existing assertion.
-    [IO.File]::WriteAllText($cache,'synthetic cache',$utf8)
-    $null = Invoke-R4Bat $package '清理缓存.bat' '-PreserveSkills -Yes'
-    Assert-R4 ([IO.File]::Exists($work) -and -not [IO.File]::Exists($cache) -and (Get-FileHash -LiteralPath $work).Hash -ceq $workHash) 'PreserveSkills authorized unrelated work deletion'
-    $null = Invoke-R4Bat $package '清理缓存.bat' '-CleanAll -PreserveWork -Yes'
     Assert-R4 ([IO.File]::Exists($work) -and (Get-FileHash -LiteralPath $work).Hash -ceq $workHash) 'PreserveWork did not shrink CleanAll'
     $null = Invoke-R4Bat $package '清理缓存.bat' '-CleanWork -Yes'
     Assert-R4 (-not [IO.File]::Exists($work)) 'explicit CleanWork did not remove owned project'
