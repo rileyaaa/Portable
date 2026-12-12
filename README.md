@@ -26,7 +26,7 @@
 
 首次需要核心时从 Google 下载到包内临时文件，通过 [固定 SHA-512](tool/antigravity-core.json) 后才安装到 `bin/agy.exe`。下载依赖 Windows 自带 curl，失败可在菜单 9 设置代理再试。已安装文件不匹配时停止，保留原件。确认所有 Google 窗口已关闭后移走损坏文件再重试。Codex 不依赖此次下载。
 
-菜单 1 开始，2 继续，3 列出会话，4 手动登录，5 查状态，6 切换账号，7 退出账号，8 设置模型、思考等级及运行模式，9 设置代理，W 选择或创建 work 下的项目目录，I 检查环境。模型按 Google 账号可用名称填写，留空使用官方默认。启动请求官方 `--sandbox`，实际权限由 CLI 和 Windows 决定。代理与偏好写入 `antigravity/home/menu.json`。仅提供 Google 官方账号，未接入 API、第三方网关或导入账号。
+菜单 1 开始，2 继续，3 列出会话，4 手动登录，5 查状态，6 切换账号，7 退出账号，8 设置模型、思考等级及运行模式，9 设置代理，W 选择或创建 work 下的项目目录，I 检查环境。模型按 Google 账号可用名称填写，留空使用官方默认。启动请求官方 `--sandbox`，实际权限由 CLI 和 Windows 决定。Google 代理也传给授权的任务子进程，浏览器任务仅支持 HTTP 和 SOCKS5。代理与偏好写入 `antigravity/home/menu.json`。仅提供 Google 官方账号，未接入 API、第三方网关或导入账号。
 
 登录时手动复制 `agy login --no-browser` 提供的网址，按官方提示把授权码粘贴回原终端。Ctrl+C 取消，最长等待 10 分钟。已登录时由 CLI 恢复和刷新。非交互任务缺少登录时返回错误。专属用户目录为 `antigravity/home`，官方文件由 CLI 管理。启动时设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，不导出或转换 Google 凭据。尚未用真实账号证实完全避开 Windows 凭据管理器，换机可能需要重新登录。切换或退出前应考虑同一 Windows 用户的其他 Google CLI 会话。
 

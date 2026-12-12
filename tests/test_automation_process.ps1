@@ -81,7 +81,8 @@ try {
     # only an explicitly enabled package-local task may forward them.
     $saved = @{}
     foreach ($key in @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','CODEX_INSTALL_DIR','CODEX_HOME','CODEX_PROXY_ENABLED',
-                       'CODEX_PROXY_FOR_SUBPROCESS','CODEX_SANDBOX_NETWORK_ACCESS')) {
+                       'CODEX_PROXY_FOR_SUBPROCESS','CODEX_SANDBOX_NETWORK_ACCESS',
+                       'ANTIGRAVITY_PORTABLE_ROOT','ANTIGRAVITY_PORTABLE_HOME','ANTIGRAVITY_PORTABLE_PROXY_ENABLED')) {
         $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
     }
     try {
@@ -113,6 +114,15 @@ try {
         $env:CODEX_PROXY_FOR_SUBPROCESS = 'false'
         $probeDirect = New-AutomationStartInfo -Root $root -FilePath $node -WorkingDirectory $fixture -SessionDirectory $fixture
         if ($probeDirect.EnvironmentVariables.ContainsKey('NO_PROXY')) { throw 'Disabled proxy leaked bypass environment.' }
+        $env:ANTIGRAVITY_PORTABLE_ROOT = $root
+        $env:ANTIGRAVITY_PORTABLE_HOME = Join-Path $root 'antigravity\home'
+        $env:ANTIGRAVITY_PORTABLE_PROXY_ENABLED = '1'
+        $env:HTTP_PROXY = $env:HTTPS_PROXY = $env:ALL_PROXY = 'http://127.0.0.1:65432'
+        $mixed = New-AutomationStartInfo -Root $root -FilePath $node -WorkingDirectory $fixture -SessionDirectory $fixture
+        if ($mixed.EnvironmentVariables.ContainsKey('HTTP_PROXY')) { throw 'Google proxy leaked into Codex task.' }
+        Remove-Item Env:CODEX_HOME,Env:CODEX_INSTALL_DIR
+        $google = New-AutomationStartInfo -Root $root -FilePath $node -WorkingDirectory $fixture -SessionDirectory $fixture
+        if ($google.EnvironmentVariables['HTTP_PROXY'] -cne $env:HTTP_PROXY) { throw 'Google proxy missing.' }
         Write-Output 'PASS explicit proxy missing address rejected and SOCKS/direct selection preserved'
     } finally {
         foreach ($key in $saved.Keys) {

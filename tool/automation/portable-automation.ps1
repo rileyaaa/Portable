@@ -194,6 +194,18 @@ function New-AutomationStartInfo {
         $value = [string][Environment]::GetEnvironmentVariable($name)
         if ($value.Trim() -notmatch '^(?i:1|true|yes|y|on)$') { $proxyEnabled = $false }
     }
+    # Google tasks have an independent, explicit menu setting. Never use a
+    # host proxy or borrow the other provider's opt-in for a mixed environment.
+    if ($env:ANTIGRAVITY_PORTABLE_ROOT -and -not $env:CODEX_HOME -and
+        $env:ANTIGRAVITY_PORTABLE_ROOT -ieq $Root -and
+        $env:ANTIGRAVITY_PORTABLE_HOME -ieq (Join-Path $Root 'antigravity\home') -and
+        $env:ANTIGRAVITY_PORTABLE_PROXY_ENABLED -ceq '1') {
+        if ($env:HTTP_PROXY -cne $env:HTTPS_PROXY -or $env:HTTP_PROXY -cne $env:ALL_PROXY -or
+            $env:HTTP_PROXY -cnotmatch '^https?://[^/@\s]+:[0-9]+$|^socks5://[^/@\s]+:[0-9]+$') {
+            throw 'Incomplete Google task proxy settings.'
+        }
+        $proxyEnabled = $true
+    }
     if ($proxyEnabled) {
         $hasProxyAddress = $false
         foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',

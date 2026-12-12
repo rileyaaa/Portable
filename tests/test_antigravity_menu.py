@@ -152,6 +152,7 @@ class GoogleMenuTest(unittest.TestCase):
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test", "GOOGLE_GEMINI_BASE_URL": "test",
                                      "NO_PROXY": "*", "ALL_PROXY": "http://ambient:1080"}, clear=True):
             child = self.session.environment()
+            self.assertEqual(child["ANTIGRAVITY_PORTABLE_PROXY_ENABLED"], "1")
             self.assertEqual(child["HTTPS_PROXY"], self.session.prefs.proxy)
             self.assertEqual(child["ALL_PROXY"], self.session.prefs.proxy)
             self.assertEqual(child["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"], "1")

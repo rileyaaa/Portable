@@ -185,7 +185,7 @@ class Session:
     def environment(self):
         # The entry point supplies an isolated environment. Ensure that a proxy
         # or an alternate provider from the parent cannot change this profile.
-        drop = {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "google_application_credentials",
+        drop = {"antigravity_portable_proxy_enabled", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "google_application_credentials",
                 "google_genai_use_vertexai", "google_cloud_project", "google_cloud_location",
                 "cloudsdk_auth_access_token", "google_api_key", "openai_api_key", "anthropic_api_key",
                 "google_gemini_base_url", "gemini_api_key", "ps_executionpolicypreference"}
@@ -194,7 +194,7 @@ class Session:
                    AGY_CLI_FORCE_FILE_TOKEN_STORAGE="1",
                    AGY_CLI_DISABLE_AUTO_UPDATE="true")
         if self.prefs.proxy:
-            env.update(HTTP_PROXY=self.prefs.proxy, HTTPS_PROXY=self.prefs.proxy, ALL_PROXY=self.prefs.proxy,
+            env.update(ANTIGRAVITY_PORTABLE_PROXY_ENABLED="1", HTTP_PROXY=self.prefs.proxy, HTTPS_PROXY=self.prefs.proxy, ALL_PROXY=self.prefs.proxy,
                        NO_PROXY="localhost,127.0.0.1,::1")
         return env
 
