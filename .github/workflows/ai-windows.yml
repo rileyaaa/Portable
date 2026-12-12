@@ -58,12 +58,19 @@ jobs:
         run: |
           python -X utf8 ci/ai-windows/readback.py
       - name: Real launcher and verified upstream executables
+        id: native
         run: |
           Push-Location $env:AI_ROOT
+          $bat = [string][char]0x542f + [char]0x52a8 + "AI.bat"
           foreach ($params in @('--codex --version','--antigravity --antigravity-check','--antigravity --version','--antigravity login --help')) {
-            & cmd.exe /d /c "启动AI.bat $params"
+            & cmd.exe /d /c "$bat $params"
             if ($LASTEXITCODE) { throw $params }
           }
           Pop-Location
       - name: Concurrent adapters with real Codex loopback, Google menu and Chromium
         run: python -X utf8 tests/check_ai_parallel.py --root "$env:AI_ROOT"
+
+      - name: Observe two native manual authorization waits without signing in
+        if: always() && steps.native.outcome == 'success'
+        timeout-minutes: 5
+        run: .\ci\ai-windows\observe.ps1

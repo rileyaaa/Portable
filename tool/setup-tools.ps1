@@ -84,6 +84,7 @@ $SetupRootIdentityBytes = [Text.Encoding]::UTF8.GetBytes($SetupRootIdentity)
 $SetupRootIdentityHash = [BitConverter]::ToString(([Security.Cryptography.SHA256]::Create()).ComputeHash($SetupRootIdentityBytes)).Replace('-','').Substring(0,24)
 $SetupMutex = $null
 $SetupMutexHeld = $false
+$SetupGoogleLock = $null
 $SetupFileLock = $null
 try {
 $SetupMutex = New-Object Threading.Mutex($false, "Global\CodexPortable-$SetupRootIdentityHash")
@@ -104,6 +105,16 @@ try {
     $SetupMutexHeld = $false
     $SetupMutex.Dispose()
     throw '无法取得 Codex Portable 包级独占文件锁；可能仍有实例运行。'
+}
+
+$googlePath = Resolve-PortableSetupPath (Join-Path $Root '.antigravity.instance.lock')
+if (Test-Path -LiteralPath $googlePath) {
+    [void](Assert-PortableSetupRegularFile 'Antigravity instance lock' $googlePath)
+}
+try {
+    $SetupGoogleLock = [IO.File]::Open($googlePath,'OpenOrCreate','ReadWrite','None')
+} catch {
+    throw 'Antigravity 正在运行或状态锁不可用，已取消公共工具更新。'
 }
 
 $Bin     = Join-Path $ToolDir 'bin'
@@ -475,6 +486,7 @@ if ($code -eq 0) {
 }
 } finally {
 if ($null -ne $LockCandidate -and (Test-Path -LiteralPath $LockCandidate)) { Remove-Item -LiteralPath $LockCandidate -Force -ErrorAction SilentlyContinue }
+if ($null -ne $SetupGoogleLock) { try { $SetupGoogleLock.Dispose() } catch {} }
 if ($null -ne $SetupFileLock) { try { $SetupFileLock.Dispose() } catch {}; $SetupFileLock = $null }
 if ($SetupMutexHeld) { try { $SetupMutex.ReleaseMutex() } catch {}; $SetupMutexHeld = $false }
 if ($null -ne $SetupMutex) { try { $SetupMutex.Dispose() } catch {} }
