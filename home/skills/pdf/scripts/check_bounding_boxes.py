@@ -60,11 +60,22 @@ def _check_bounding_boxes(fields: dict) -> tuple[list[str], bool]:
         return not (disjoint_horizontal or disjoint_vertical)
 
     rects_and_fields = []
-    for f in fields["form_fields"]:
-        rects_and_fields.append(RectAndField(f["label_bounding_box"], "label", f))
-        rects_and_fields.append(RectAndField(f["entry_bounding_box"], "entry", f))
-
     has_error = False
+    for index, field in enumerate(fields["form_fields"]):
+        for kind in ("label", "entry"):
+            box = field[f"{kind}_bounding_box"]
+            if box[0] >= box[2] or box[1] >= box[3]:
+                has_error = True
+                messages.append(
+                    f"FAILURE: {kind} bounding box for form_fields[{index}] must have "
+                    f"positive width and height ({box})"
+                )
+                if len(messages) >= 20:
+                    messages.append("Aborting further checks; fix bounding boxes and try again")
+                    return messages, has_error
+                continue
+            rects_and_fields.append(RectAndField(box, kind, field))
+
     for i, ri in enumerate(rects_and_fields):
         for j in range(i + 1, len(rects_and_fields)):
             rj = rects_and_fields[j]

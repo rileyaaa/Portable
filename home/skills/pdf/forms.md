@@ -262,6 +262,7 @@ Use this when structure extraction works for most fields but misses some element
 `& $env:CODEX_PYTHON (Join-Path $SkillDir 'scripts/check_bounding_boxes.py') fields.json`
 
 This checks for:
+- Positive width and height for every label and entry box: [left, top, right, bottom] with left < right and top < bottom
 - Intersecting bounding boxes (which would cause overlapping text)
 - Entry heights smaller than the numeric font size (a rough check only; pixels are not PDF points)
 

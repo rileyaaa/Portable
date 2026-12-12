@@ -80,7 +80,32 @@ class SkillGuidanceTests(unittest.TestCase):
                     self.assertNotIn(b"Traceback", result.stderr)
                     self.assertEqual(fields.read_text(encoding="utf-8"), raw)
 
+            for kind in ("label", "entry"):
+                key = f"{kind}_bounding_box"
+                for edge in (2, 3):
+                    for delta in (0, -1):
+                        with self.subTest(key=key, edge=edge, delta=delta):
+                            box = field[key].copy()
+                            box[edge] = box[edge - 2] + delta
+                            bad = dict(field, **{key: box})
+                            if delta == 0:
+                                bad.pop("entry_text")
+                            fields.write_text(json.dumps({"form_fields": [bad]}), encoding="utf-8")
+                            result = run(str(fields))
+                            self.assertEqual(result.returncode, 2, result.stderr)
+                            self.assertEqual(result.stderr, b"")
+                            self.assertEqual(result.stdout.decode().splitlines(), [
+                                "Read 1 fields",
+                                f"FAILURE: {kind} bounding box for form_fields[0] must have "
+                                f"positive width and height ({box})",
+                            ])
+
+            touching = dict(field, entry_bounding_box=[87, 63, 110, 73])
+            collapsed = dict(field, entry_bounding_box=[92, 63, 92, 79])
+            many = [dict(collapsed, page_number=i + 1) for i in range(20)]
             for data, code, message in (
+                ({"form_fields": [touching]}, 0, b"SUCCESS:"),
+                ({"form_fields": many}, 2, b"Aborting further checks"),
                 (examples[0], 0, b"SUCCESS:"),
                 (examples[1], 0, b"SUCCESS:"),
                 ({"form_fields": [overlap]}, 2, b"FAILURE: intersection"),
