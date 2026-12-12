@@ -1,0 +1,34 @@
+name: Stage verified Codex 0.177.3 objects only
+on:
+  push:
+    branches: [dev/ai-portable]
+    paths: ['.github/workflows/transfer-1773.yml']
+permissions:
+  contents: write
+jobs:
+  objects:
+    if: github.repository == 'rileyaaa/Portable' && github.event.before == 'c17bc090efdd27c4089801706840dc8087bee750' && !github.event.forced
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          lfs: false
+      - shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/runtime"
+          cd "$RUNNER_TEMP/runtime"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 360 -o runtime.tar.gz https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-package-x86_64-pc-windows-msvc.tar.gz
+          echo 'e3998128143b607e284d83064d700ed927c6993615d0124207054b93928a64db  runtime.tar.gz' | sha256sum -c -
+          tar xzf runtime.tar.gz bin/codex.exe bin/codex-code-mode-host.exe codex-resources/codex-command-runner.exe codex-resources/codex-windows-sandbox-setup.exe codex-path/rg.exe
+          cd "$GITHUB_WORKSPACE"
+          git lfs install --local
+          ids=()
+          for path in bin/codex.exe bin/codex-code-mode-host.exe codex-resources/codex-command-runner.exe codex-resources/codex-windows-sandbox-setup.exe codex-path/rg.exe; do
+            f="$RUNNER_TEMP/runtime/$path"
+            id=$(sha256sum "$f"|cut -d' ' -f1)
+            git lfs clean -- "$path" <"$f" | grep -Fx "oid sha256:$id"
+            ids+=("$id")
+          done
+          git lfs push --object-id origin "${ids[@]}"
