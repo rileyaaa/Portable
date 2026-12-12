@@ -213,8 +213,20 @@ def check_scenario(root, env, browser_work, start_first, close_first, check_brow
             else:
                 child.until(received.is_set, "real Codex request to loopback Responses")
                 config = (root / "home/config.toml").read_text(encoding="utf-8-sig")
-                require(tomllib.loads(config).get("check_for_update_on_startup") is False,
-                        "Generated Codex configuration does not disable startup updates")
+                cfg = tomllib.loads(config)
+                provider = cfg["model_providers"][cfg["model_provider"]]
+                for key, expected in {
+                    "model": MODEL, "check_for_update_on_startup": False,
+                    "sandbox_mode": "workspace-write", "approval_policy": "on-request",
+                    "cli_auth_credentials_store": "file", "mcp_oauth_credentials_store": "file",
+                }.items():
+                    require(cfg.get(key) == expected, "Generated setting mismatch " + key)
+                require(cfg["sandbox_workspace_write"]["network_access"] is False, "Sandbox network drift")
+                require(provider["base_url"].rstrip("/") == f"http://127.0.0.1:{port}/v1" and
+                        provider["wire_api"] == "responses" and provider["supports_websockets"] is False,
+                        "Provider settings did not reach generated TOML")
+                for flag in ("apps", "plugins", "plugin_sharing", "in_app_voice", "in_app_dictation"):
+                    require(cfg["features"][flag] is False, "Unexpected feature " + flag)
             require(exclusive_lock_held(locks[name]), f"{name} did not hold its own lock")
         require(all(exclusive_lock_held(p) for p in locks.values()), "Client locks are not held simultaneously")
         preview(2)

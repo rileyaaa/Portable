@@ -322,11 +322,44 @@ class Session:
         env = self.environment()
         if any(key.upper().startswith("CODEX_") for key in env):
             raise PortableError("Antigravity 子进程仍含 Codex 专属环境变量。")
-        for key in ("HOME", "USERPROFILE", "GEMINI_HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+        ordinary(self.exe)
+        if not self.exe.is_file():
+            raise PortableError("缺少内置 bin/agy.exe，请重新解压完整便携包。")
+        private = self.root / "antigravity"
+        paths = """HOME USERPROFILE GEMINI_HOME APPDATA LOCALAPPDATA PROGRAMDATA ALLUSERSPROFILE
+            TEMP TMP TMPDIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
+            NPM_CONFIG_CACHE NPM_CONFIG_PREFIX PYTHONUSERBASE PYTHONPYCACHEPREFIX PIP_CACHE_DIR
+            NODE_COMPILE_CACHE COREPACK_HOME PLAYWRIGHT_BROWSERS_PATH ANDROID_USER_HOME
+            GRADLE_USER_HOME ANDROID_SDK_HOME ANTIGRAVITY_PORTABLE_HOME""".split()
+        for key in paths:
             path = Path(env.get(key, ""))
-            if not path.is_relative_to(self.root) or ".." in path.parts:
-                raise PortableError(f"{key} 超出便携目录。")
+            if not path.is_relative_to(private) or ".." in path.parts or not path.is_dir():
+                raise PortableError(f"{key} 未指向有效的 Antigravity 专属目录。")
             ordinary(path)
+        for key in ("ADB_VENDOR_KEYS", "ANDROID_ADB_LOG_PATH", "NPM_CONFIG_USERCONFIG",
+                    "NPM_CONFIG_GLOBALCONFIG", "NODE_REPL_HISTORY", "GIT_CONFIG_GLOBAL"):
+            path = Path(env.get(key, ""))
+            if not path.is_relative_to(private) or ".." in path.parts or not path.parent.is_dir():
+                raise PortableError(f"{key} 指向无效的状态文件位置。")
+            ordinary(path)
+        required = {
+            "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1",
+            "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1", "NPM_CONFIG_UPDATE_NOTIFIER": "false",
+            "GIT_CONFIG_NOSYSTEM": "1", "PIP_CONFIG_FILE": "nul", "PYTHONUTF8": "1",
+            "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
+            "GIT_CEILING_DIRECTORIES": str(self.root), "ANTIGRAVITY_PORTABLE_ROOT": str(self.root),
+            "ANTIGRAVITY_PORTABLE_WORK": str(self.work),
+        }
+        for key, expected in required.items():
+            if env.get(key) != expected:
+                raise PortableError(f"{key} 设置异常。")
+        for key, rel in (("CHROME", "b01/chrome.exe"), ("SKILLS", "home/skills"),
+                         ("PLAYWRIGHT", "tool/automation/playwright/node_modules/playwright"),
+                         ("ANDROID_TOOLS", "tool/android/platform-tools")):
+            path = Path(env.get("ANTIGRAVITY_PORTABLE_" + key, ""))
+            ordinary(path)
+            if path != self.root / rel or not path.exists():
+                raise PortableError(f"共享资源路径异常 {key}")
         for program, expected in (("python.exe", self.root / "tool/python/python.exe"),
                                   ("node.exe", self.root / "tool/node/node.exe")):
             ordinary(expected)
@@ -337,13 +370,9 @@ class Session:
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, timeout=STATUS_SECONDS).returncode:
                 raise PortableError(f"{program} 版本检查失败。")
-        ordinary(self.exe)
-        if self.exe.exists():
-            self.prepare(offline=True)
-            print("bin/agy.exe 官方摘要已校验。")
-        else:
-            raise PortableError("缺少内置 bin/agy.exe，请重新解压完整便携包。")
-        print("Antigravity 环境、包内 Python 和 Node 离线检查通过。")
+        self.prepare(offline=True)
+        print("bin/agy.exe 官方摘要已校验。")
+        print("Antigravity 专属目录、工具变量、共享资源及 Python 和 Node 离线检查通过。")
         return 0
 
     def menu(self):

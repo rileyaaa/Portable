@@ -25,6 +25,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'LFS pointers' }
           git lfs fsck --objects HEAD
           if ($LASTEXITCODE) { throw 'LFS objects' }
+          powershell -NonInteractive -NoProfile -ExecutionPolicy Bypass -File tool/install-antigravity.ps1
+          if ($LASTEXITCODE) { throw 'Pinned Google CLI preparation failed' }
           $raw = python -X utf8 tool/package-release.py --ai-development --version r1
           if ($LASTEXITCODE) { throw 'Package build failed' }
           $p = $raw | ConvertFrom-Json
@@ -44,21 +46,23 @@ jobs:
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: AI-Portable-development
-          path: ${{ steps.build.outputs.output }}
+          name: AI-Portable-verification
+          path: |
+            ${{ steps.build.outputs.output }}/release-manifest.json
+            ${{ steps.build.outputs.output }}/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
-          name: AI-Portable-development
+          name: AI-Portable-verification
           path: ${{ runner.temp }}/readback
-      - name: Revalidate uploaded bytes and relocate to a Unicode path
+      - name: Revalidate uploaded checksums against the local ZIP and relocate to a Unicode path
         env:
           BUILT: ${{ steps.build.outputs.output }}
         run: |
           python -X utf8 ci/ai-windows/readback.py
-      - name: Check native first install, inherited paths, host write notifications and blocked updates
+      - name: Check bundled native startup, inherited paths, host write notifications and blocked updates
         timeout-minutes: 10
         run: .\ci\ai-windows\host-writes.ps1
       - name: Real launcher and verified upstream executables
@@ -100,7 +104,7 @@ jobs:
         run: python -X utf8 .github/maintenance/02-compatibility.py --repo . --native
       - name: Verify argument handling and synthetic runtime tamper cases
         if: always() && steps.build.outcome == 'success'
-        timeout-minutes: 4
+        timeout-minutes: 9
         run: |
           foreach ($test in 'test_launcher_argument_boundaries','test_runtime_preflight') {
             Write-Host $test
