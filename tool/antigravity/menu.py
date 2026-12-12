@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import asdict, dataclass, replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from urllib.parse import urlsplit
 
 
@@ -52,6 +52,7 @@ class Preferences:
     effort: str = ""
     mode: str = ""
     proxy: str = ""
+    workspace: str = "."
 
     def validate(self):
         if not all(isinstance(value, str) for value in asdict(self).values()):
@@ -147,13 +148,37 @@ def hidden_input():
             raise PortableError("无法恢复输入模式，请重新打开启动器。")
 
 
+def project(base, relative, *, create=False):
+    path = PureWindowsPath(relative)
+    if not relative or path.anchor or any(
+        part == ".." or part.endswith((" ", ".")) or re.search(r'[<>:"|?*\x00-\x1f]', part)
+        or re.fullmatch(r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?", part, re.I)
+        for part in path.parts
+    ):
+        raise PortableError("请填写 work 下的相对项目目录。")
+    target = base.joinpath(*path.parts)
+    ordinary(target)
+    if create:
+        target.mkdir(parents=True, exist_ok=True)
+        ordinary(target)
+    if not target.is_dir():
+        raise PortableError("项目目录不存在。")
+    return target
+
+
 class Session:
     def __init__(self, root, home, work):
         self.root = root
         self.home = home
+        self.base = work
         self.work = work
         self.config = home / "menu.json"
         self.prefs = Preferences.read(self.config)
+        try:
+            self.work = project(self.base, self.prefs.workspace)
+            self.unavailable = False
+        except PortableError:
+            self.unavailable = True
         self.exe = root / "bin" / "agy.exe"
         self.verified = False
 
@@ -165,7 +190,7 @@ class Session:
                 "cloudsdk_auth_access_token", "google_api_key", "openai_api_key", "anthropic_api_key",
                 "google_gemini_base_url", "gemini_api_key", "ps_executionpolicypreference"}
         env = {key: value for key, value in os.environ.items() if key.lower() not in drop}
-        env.update(HOME=str(self.home), USERPROFILE=str(self.home), GEMINI_HOME=str(self.home / ".gemini"),
+        env.update(ANTIGRAVITY_PORTABLE_WORK=str(self.work), HOME=str(self.home), USERPROFILE=str(self.home), GEMINI_HOME=str(self.home / ".gemini"),
                    AGY_CLI_FORCE_FILE_TOKEN_STORAGE="1",
                    AGY_CLI_DISABLE_AUTO_UPDATE="true")
         if self.prefs.proxy:
@@ -193,6 +218,9 @@ class Session:
         self.verified = True
 
     def native(self, args, *, quiet=False, timeout=None):
+        if self.unavailable:
+            raise PortableError("保存的项目不可用，请在菜单按 W 重新选择。")
+        ordinary(self.work)
         self.prepare()
         kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
                   "stderr": subprocess.DEVNULL} if quiet else {}
@@ -328,7 +356,9 @@ class Session:
             print("[1] 开始会话    [2] 继续上次    [3] 历史会话")
             print("[4] Google 登录    [5] 登录状态    [6] 切换账号    [7] 退出账号")
             print("[8] 模型与模式    [9] 网络代理    [0] 返回客户端选择    [Q] 退出")
-            print("[I] 离线检查")
+            print(f"[W] 工作目录 work/{prefs.workspace}    [I] 离线检查")
+            if self.unavailable:
+                say("原工作目录已移动或不可用，请按 W 重新选择。")
             action = input("选择 [1] > ").strip().lower()
             try:
                 if action in ("", "1", "2"):
@@ -355,6 +385,12 @@ class Session:
                 elif action == "9":
                     proxy = input("代理地址，如 http://127.0.0.1:10808（回车关闭）> ").strip()
                     self.save(replace(prefs, proxy=proxy))
+                elif action == "w":
+                    name = input("work 下的项目目录（回车返回 work，缺少时创建）> ").strip() or "."
+                    destination = project(self.base, name, create=True)
+                    self.save(replace(prefs, workspace=name))
+                    self.work = destination
+                    self.unavailable = False
                 elif action == "i":
                     self.check()
                 elif action in ("0", "q"):

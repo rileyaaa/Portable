@@ -114,6 +114,27 @@ class GoogleMenuTest(unittest.TestCase):
                          [call(["login", "--status"], quiet=True, timeout=menu.STATUS_SECONDS)])
         self.assertEqual(list(self.home.iterdir()), [])
 
+    def test_project_save_and_restore(self):
+        with patch("builtins.input", side_effect=["w", "子目录 A/一期", "q"]):
+            self.assertEqual(self.session.menu(), 0)
+        expected = self.work / "子目录 A/一期"
+        self.assertTrue(expected.is_dir())
+        restored = menu.Session(self.root, self.home, self.work)
+        self.assertEqual(restored.work, expected)
+        self.assertEqual(restored.environment()["ANTIGRAVITY_PORTABLE_WORK"], str(expected))
+        expected.rmdir()
+        stale = menu.Session(self.root, self.home, self.work)
+        with self.assertRaises(menu.PortableError):
+            stale.native(["--continue"])
+        with patch("builtins.input", side_effect=["w", "", "q"]):
+            self.assertEqual(stale.menu(), 0)
+        self.assertEqual(stale.work, self.work)
+
+    def test_project_boundaries(self):
+        for unsafe in ("../outside", r"C:\external", r"\\host\share", "p:alt", "a/NUL", "a/b."):
+            with self.subTest(path=unsafe), self.assertRaises(menu.PortableError):
+                menu.project(self.work, unsafe, create=True)
+
     def test_cancel_returns_without_running_a_session(self):
         self.session.native = Mock(side_effect=KeyboardInterrupt)
         with (patch.object(self.session, "prepare"), patch.object(menu, "hidden_input", contextlib.nullcontext),
