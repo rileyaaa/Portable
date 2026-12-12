@@ -24,7 +24,7 @@
 
 ### Google Antigravity 1.5.29
 
-首次需要核心时从 Google 下载到包内临时文件，通过 [固定 SHA-512](tool/antigravity-core.json) 后才安装到 `bin/agy.exe`。下载依赖 Windows 自带 curl，失败可在菜单 9 设置代理再试。已安装文件不匹配时停止，保留原件。确认所有 Google 窗口已关闭后移走损坏文件再重试。Codex 不依赖此次下载。
+完整开发包已内置 `bin/agy.exe`。启动只做[固定 SHA-512 校验](tool/antigravity-core.json)，无需另行下载程序。缺失或损坏时停止，请重新解压完整包。官方账号登录及在线模型仍需联网。公开源码不含 Google 二进制，源码构建见 [开发说明](DEVELOPMENT.md)。
 
 菜单 1 开始，2 继续，3 列出会话，4 手动登录，5 查状态，6 切换账号，7 退出账号，8 设置模型、思考等级及运行模式，9 设置代理，W 选择或创建 work 下的项目目录，I 检查环境。模型按 Google 账号可用名称填写，留空使用官方默认。启动请求官方 `--sandbox`，实际权限由 CLI 和 Windows 决定。Google 代理也传给授权的任务子进程，浏览器任务仅支持 HTTP 和 SOCKS5。代理与偏好写入 `antigravity/home/menu.json`。仅提供 Google 官方账号，未接入 API、第三方网关或导入账号。
 
@@ -32,7 +32,7 @@
 
 ### 更新与写入范围
 
-通过统一入口运行时，Codex 关闭启动更新检查，Antigravity 设置 `AGY_CLI_DISABLE_AUTO_UPDATE=true`。入口拒绝两个核心的 `update` 和 Google 的 `install` 子命令。Google 首次下载只补齐固定版本。更新请使用经校验的新整包，勿单独替换 EXE。直接运行原生程序、在原生界面内部执行命令或从任务终端自行安装软件会脱离部分入口控制。
+通过统一入口运行时，Codex 关闭启动更新检查，Antigravity 设置 `AGY_CLI_DISABLE_AUTO_UPDATE=true`。入口拒绝两个核心的 `update` 和 Google 的 `install` 子命令。更新请使用经校验的新整包，勿单独替换 EXE。直接运行原生程序、在原生界面内部执行命令或从任务终端自行安装软件会脱离部分入口控制。
 
 包内重定向涵盖受管理的配置、工作区、缓存及临时目录。Windows 服务、系统日志、证书缓存、凭据管理器和用户自行选择的授权浏览器可能在包外留下数据。实际文件访问还取决于任务授权和系统权限，环境变量不能提供文件系统级隔离。
 

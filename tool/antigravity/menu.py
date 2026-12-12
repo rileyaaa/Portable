@@ -206,12 +206,11 @@ class Session:
         shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         command = [str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
                    "Bypass", "-File", str(script)]
-        if offline:
-            command.append("-Offline")
+        command.append("-Offline")
         result = subprocess.run(command, env=self.environment(), cwd=self.root,
                                 stdin=subprocess.DEVNULL, stdout=sys.stderr)
         if result.returncode:
-            raise PortableError("官方程序准备失败。可在菜单调整代理后重试。")
+            raise PortableError("内置 Google CLI 缺失或校验失败，请重新解压完整便携包。")
         ordinary(self.exe)
         if not self.exe.is_file():
             raise PortableError("缺少已校验的 bin/agy.exe。")
@@ -343,7 +342,7 @@ class Session:
             self.prepare(offline=True)
             print("bin/agy.exe 官方摘要已校验。")
         else:
-            print("bin/agy.exe 首用待安装。")
+            raise PortableError("缺少内置 bin/agy.exe，请重新解压完整便携包。")
         print("Antigravity 环境、包内 Python 和 Node 离线检查通过。")
         return 0
 

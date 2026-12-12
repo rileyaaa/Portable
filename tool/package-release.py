@@ -33,6 +33,7 @@ PLACEHOLDERS = {".keep", ".gitkeep"}
 AI_PREFIX = "AI-Portable/"
 AI_CODEX_VERSION = "0.177.3"
 AI_REVISION = "r1"
+AGY_MEMBER = "bin/agy.exe"
 AGY_LOCK = "tool/antigravity-core.json"
 AGY_PIN = {
     "version": "1.5.29",
@@ -346,13 +347,19 @@ def verify_zip(archive: Path, files: dict, *, codex_version: str | None = None,
     require_versioned_customer_members(files, codex_version)
     prefix = AI_PREFIX if ai_development else "Codex/"
     if ai_development:
-        require_ai_members(files)
+        if AGY_MEMBER not in files:
+            raise ValueError("Missing bundled Google CLI")
+        require_ai_members(set(files) - {AGY_MEMBER})
     for name in files:
+        if ai_development and name == AGY_MEMBER:
+            continue
         reject_development_archive_member(name, codex_version=codex_version)
     with zipfile.ZipFile(archive) as zipped:
         for member in zipped.namelist():
             if not member.startswith(prefix):
                 raise ValueError("Unexpected archive root.")
+            if ai_development and member == prefix + AGY_MEMBER:
+                continue
             reject_development_archive_member(member[len(prefix):], codex_version=codex_version)
         if zipped.namelist() != [prefix + name for name in files]:
             raise ValueError("Archive member list differs from the release input.")
@@ -363,6 +370,10 @@ def verify_zip(archive: Path, files: dict, *, codex_version: str | None = None,
             with zipped.open(info) as stream:
                 if digest_stream(stream) != expected["sha256"]:
                     raise ValueError("Archive member digest differs: " + name)
+            if ai_development and name == AGY_MEMBER:
+                with zipped.open(info) as stream:
+                    if hashlib.file_digest(stream, "sha512").hexdigest() != AGY_PIN["sha512"]:
+                        raise ValueError("Bundled Google CLI digest mismatch")
             # Reading through EOF also checks zipfile's CRC validation.
 
 
@@ -467,7 +478,7 @@ def release_inputs(root: Path, source_names: list[str], version: str, ai_develop
             raise ValueError(f"AI Portable development requires revision {AI_REVISION} and Codex {AI_CODEX_VERSION}.")
         require_ai_members(names)
         if json.loads(package_file(root, AGY_LOCK).read_bytes()) != AGY_PIN:
-            raise ValueError("Antigravity first-run download differs from the pinned Google identity.")
+            raise ValueError("Antigravity build input differs from the pinned Google identity.")
     else:
         if AGY_LOCK in names or "启动AI.bat" in names:
             raise ValueError("Build this unified checkout with --ai-development --version r1.")
@@ -587,6 +598,15 @@ def build_release(root: Path, version: str, wheel_dir: Path | None = None, *,
     commit, timestamp, source_names = clean_checkout(root)
     names, excluded, ocr_identity, manifest, browser, version = release_inputs(
         root, source_names, version, ai_development)
+    if ai_development:
+        # Never admit bin/ or untracked files to source selection. Only the exact
+        # pinned Google object can enter as a separate, verified build input.
+        ordinary(root / "bin", directory=True)
+        google = root / AGY_MEMBER
+        ordinary(google)
+        with google.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha512").hexdigest() != AGY_PIN["sha512"]:
+                raise ValueError("Google CLI build input digest mismatch")
     source_customer_names = set(names)
     httpx = httpx_build_helper(root, source_names, commit)
     if wheel_dir is not None:
@@ -615,11 +635,16 @@ def build_release(root: Path, version: str, wheel_dir: Path | None = None, *,
         if httpx is not None:
             names, payload, overlay, removed, build_inputs = prepare_fixed_wheel_stage(
                 root, source_names, commit, names, httpx, stage, wheel_dir)
+        if ai_development:
+            names = sorted([*names, AGY_MEMBER])
+            source_customer_names.add(AGY_MEMBER)
+            unique_windows_names(names)
         stamp = time.gmtime(max(315532800, min(timestamp, 4354819199)))[:6]
         with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zipped:
             for name in names:
-                path = package_file(payload if name in overlay else root, name)
-                before = path.stat()
+                path = google if ai_development and name == AGY_MEMBER else package_file(
+                    payload if name in overlay else root, name)
+                before = ordinary(path)
                 digest = hashlib.sha256()
                 info = zipfile.ZipInfo(prefix + name, date_time=stamp)
                 info.compress_type = zipfile.ZIP_DEFLATED
@@ -663,7 +688,7 @@ def build_release(root: Path, version: str, wheel_dir: Path | None = None, *,
         }
         if ai_development:
             metadata["product"] = "AI Portable"
-            metadata["antigravity"] = {**AGY_PIN, "delivery": "first-run-download"}
+            metadata["antigravity"] = {**AGY_PIN, "delivery": "bundled"}
         if build_inputs is not None:
             metadata["httpx_build_inputs"] = build_inputs
         metadata_path = output / "release-manifest.json"

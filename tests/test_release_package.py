@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 
@@ -155,21 +156,31 @@ class ReleasePackageTests(unittest.TestCase):
         self.write("tool/runtime-manifest.json", manifest_bytes)
         script = '$ExpectedRuntimeManifestSha256 = "' + hashlib.sha256(manifest_bytes).hexdigest() + '"'
         self.write("run-codex.ps1", script.encode())
+        sample = b"MZ-synthetic-google-cli"
+        pins = patch.dict(release.AGY_PIN, sha512=hashlib.sha512(sample).hexdigest())
+        pins.start()
+        self.addCleanup(pins.stop)
         self.write(release.AGY_LOCK, json.dumps(release.AGY_PIN).encode())
         self.commit()
         private = ("antigravity/home/menu.json", "bin/agy.exe", "bin/.agy-download-fixture.partial",
                    ".antigravity.instance.lock")
         for name in private:
             self.write(name, b"untracked synthetic runtime data")
+        with self.assertRaisesRegex(ValueError, "Google CLI build input digest mismatch"):
+            release.build_release(self.root, "r1", ai_development=True)
+        self.write(release.AGY_MEMBER, sample)
         built = release.build_release(self.root, "r1", ai_development=True)
         self.assertEqual(Path(built["archive"]).name, "AI-Portable-r1-windows-x64.zip")
         info = json.loads(Path(built["manifest"]).read_bytes())
         self.assertEqual(info["package_kind"], "development")
-        self.assertEqual(info["antigravity"], {**release.AGY_PIN, "delivery": "first-run-download"})
+        self.assertEqual(info["antigravity"], {**release.AGY_PIN, "delivery": "bundled"})
         self.assertTrue(release.AI_REQUIRED.issubset(info["files"]))
-        self.assertTrue(set(private).isdisjoint(info["files"]))
+        self.assertTrue((set(private) - {release.AGY_MEMBER}).isdisjoint(info["files"]))
         with zipfile.ZipFile(built["archive"]) as z:
             self.assertEqual(z.namelist(), ["AI-Portable/" + name for name in info["files"]])
+            self.assertEqual(z.read("AI-Portable/bin/agy.exe"), sample)
+        with patch.dict(release.AGY_PIN, sha512="0" * 128), self.assertRaisesRegex(ValueError, "Bundled Google CLI"):
+            release.verify_zip(Path(built["archive"]), info["files"], ai_development=True)
         for name in private:
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Private runtime state"):
                 release.safe_name(name)

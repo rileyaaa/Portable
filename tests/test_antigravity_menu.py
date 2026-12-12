@@ -170,7 +170,8 @@ class GoogleMenuTest(unittest.TestCase):
               patch.object(menu.shutil, "which", side_effect=[str(self.root / "tool/python/python.exe"),
                                                              str(self.root / "tool/node/node.exe")]),
               patch.object(menu.subprocess, "run", return_value=Mock(returncode=0))):
-            self.assertEqual(self.session.dispatch(["--antigravity-check"]), 0)
+            with self.assertRaisesRegex(menu.PortableError, "bin/agy.exe"):
+                self.session.dispatch(["--antigravity-check"])
             prepare.assert_not_called()
         with patch.object(self.session, "environment", return_value={**env, "CODEX_HOME": str(self.home)}):
             with self.assertRaises(menu.PortableError):
