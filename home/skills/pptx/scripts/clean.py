@@ -369,6 +369,9 @@ def clean_unused_files(unpacked_dir: Path) -> list[str]:
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     if len(sys.argv) != 2:
         print("Usage: python clean.py <unpacked_dir>", file=sys.stderr)
         print("Example: python clean.py unpacked/", file=sys.stderr)

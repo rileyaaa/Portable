@@ -120,6 +120,9 @@ def write_field_info(pdf_path: str, json_output_path: str):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     if len(sys.argv) != 3:
         print("Usage: extract_form_field_info.py [input pdf] [output json]")
         sys.exit(1)

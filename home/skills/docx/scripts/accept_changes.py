@@ -201,6 +201,10 @@ def _setup_libreoffice_macro(profile_path: Path) -> bool:
 
 
 if __name__ == "__main__":
+    import sys
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(
         description="Accept all tracked changes in a DOCX file"
     )

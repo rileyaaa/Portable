@@ -627,7 +627,9 @@ class DocxVerificationTests(unittest.TestCase):
         tree = ast.parse((ROOT / self.script).read_text(encoding="utf-8"))
         entry = next(n for n in tree.body if isinstance(n, ast.If) and "__name__" in ast.unparse(n.test))
         program = compile(ast.Module(body=[entry], type_ignores=[]), self.script, "exec")
-        with mock.patch.object(sys, "argv", ["accept_changes", "Errors.docx", "ok.docx"]):
+        import io
+        with mock.patch.object(sys, "argv", ["accept_changes", "Errors.docx", "ok.docx"]), \
+                mock.patch.object(sys, "stdout", io.StringIO()), mock.patch.object(sys, "stderr", io.StringIO()):
             accept = mock.Mock(return_value=(None, "Successfully accepted all tracked changes: Errors.docx"))
             env = dict(__name__="__main__", argparse=argparse, accept_changes=accept, print=mock.Mock())
             exec(program, env)

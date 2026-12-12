@@ -42,6 +42,9 @@ def convert(pdf_path, output_dir, max_dim=1000):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     if len(sys.argv) != 3:
         print("Usage: convert_pdf_to_images.py [input pdf] [output directory]")
         sys.exit(1)
