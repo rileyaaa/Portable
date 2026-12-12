@@ -320,6 +320,67 @@ test('failed browser close cannot open another context on the same profile', asy
   await owner.dispose();
 });
 
+test('a no-op close retry cannot claim success or reopen the same profile', async () => {
+  let starts = 0;
+  const chromium = {async launchPersistentContext() {
+    const context = new EventEmitter();
+    const first = ++starts === 1;
+    let closing = false;
+    context.close = async () => {
+      // Like Playwright: a retry returns early even if cleanup failed.
+      if (closing) return;
+      closing = true;
+      if (first) throw new Error('synthetic interrupted close');
+      context.emit('close');
+    };
+    return context;
+  }};
+  const owner = bridge.createBrowserOwner(chromium, {userDataDir:'synthetic/profile'});
+  const first = await owner.get();
+  await assert.rejects(owner.close(), /interrupted close/);
+  const results = await Promise.allSettled([owner.close(), owner.close(), owner.get()]);
+  for (const result of results) {
+    assert.equal(result.status, 'rejected');
+    assert.match(result.reason.message, /closure not confirmed/);
+  }
+  await assert.rejects(owner.get(), /Previous browser close failed/);
+  assert.equal(starts, 1);
+  first.emit('close');
+  assert.notEqual(await owner.get(), first);
+  assert.equal(starts, 2);
+  await owner.dispose();
+});
+
+test('never return a context already closing or closed during launch', async () => {
+  for (const finished of [true, false]) for (const closeEarly of [false, true]) {
+    let starts = 0;
+    const first = new EventEmitter();
+    first.isClosed = () => true;
+    first.browser = () => ({contexts: () => finished ? [] : [first]});
+    first.close = async () => {};
+    if (finished) first.emit('close');
+    const owner = bridge.createBrowserOwner({async launchPersistentContext() {
+      if (++starts === 1) return first;
+      const context = new EventEmitter();
+      context.close = async () => context.emit('close');
+      return context;
+    }}, {userDataDir:'synthetic/profile'});
+    const requests = [owner.get(), owner.get()];
+    if (closeEarly) requests.push(owner.close());
+    const results = await Promise.allSettled(requests);
+    assert.deepEqual(results.slice(0, 2).map(r => r.status), ['rejected', 'rejected']);
+    if (closeEarly) assert.equal(results[2].status, finished ? 'fulfilled' : 'rejected');
+    if (!finished) {
+      await assert.rejects(owner.get(), /Previous browser close failed|closed while/);
+      first.emit('close');
+    }
+    assert.equal(starts, 1);
+    assert.notEqual(await owner.get(), first);
+    assert.equal(starts, 2);
+    await owner.dispose();
+  }
+});
+
 test('launch failure and externally confirmed close allow retry', async () => {
   let starts = 0;
   const chromium = {async launchPersistentContext() {

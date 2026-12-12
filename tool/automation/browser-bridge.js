@@ -220,6 +220,10 @@ function createBrowserOwner(chromium, configuration, beforeLaunch = null) {
         try {
           const context = await pending;
           context.once('close', () => forget(pending));
+          // The close event can predate this observer. isClosed() includes
+          // closing; require removal from the browser's context list as well.
+          if (context.isClosed?.() && context.browser?.()?.contexts().includes(context) === false)
+            forget(pending);
         } catch (error) {
           forget(pending);
           throw error;
@@ -229,7 +233,7 @@ function createBrowserOwner(chromium, configuration, beforeLaunch = null) {
       // A close/dispose may have arrived while launch was still pending.
       // Never hand a closing or superseded context back to either caller.
       if (disposed) throw new Error('Browser task has ended');
-      if (closing || current !== pending || closeFailed)
+      if (closing || current !== pending || closeFailed || context.isClosed?.())
         throw new Error('Browser closed while its context was being acquired; retry the task');
       return context;
     },
@@ -240,7 +244,10 @@ function createBrowserOwner(chromium, configuration, beforeLaunch = null) {
       closing = (async () => {
         try {
           await (await pending).close();
-          forget(pending);
+          // Playwright can resolve a retry while the first close is still
+          // pending or failed. A resolved promise alone cannot release the profile.
+          if (current === pending)
+            throw new Error('Browser closure not confirmed; wait for the browser to close or end this task');
         } catch (error) {
           // A failed close does not prove the profile was released.
           if (current === pending) closeFailed = true;
