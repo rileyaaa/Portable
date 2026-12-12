@@ -142,8 +142,17 @@ def git(root: Path, *args: str) -> bytes:
 
 
 def unique_windows_names(names: list[str]) -> None:
-    if len({name.casefold() for name in names}) != len(names):
+    folded = {name.casefold() for name in names}
+    if len(folded) != len(names):
         raise ValueError("Case-colliding archive paths are not supported on Windows.")
+    # A case-sensitive checkout can store a file and a differently cased
+    # directory at the same Windows path. Check every ancestor, in either order.
+    for name in folded:
+        parent = name.rpartition("/")[0]
+        while parent:
+            if parent in folded:
+                raise ValueError("File/directory collision on Windows: " + parent)
+            parent = parent.rpartition("/")[0]
 
 
 def clean_checkout(root: Path) -> tuple[str, int, list[str]]:

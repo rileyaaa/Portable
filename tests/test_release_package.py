@@ -273,6 +273,27 @@ class ReleasePackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "single-link"):
             release.build_release(self.root, "v0.163.0-portable.1")
 
+    def test_windows_file_directory_collisions_are_rejected_in_either_order(self):
+        for leaf, child in (("Manual", "MANUAL/guide.txt"),
+                            ("tool/說明/PDF", "TOOL/說明/pdf/範例/doc.txt")):
+            for pair in ([leaf, child], [child, leaf]):
+                with self.subTest(pair=pair), self.assertRaisesRegex(ValueError, "File/directory collision"):
+                    release.customer_files(pair)
+        valid = ["Manuals", "MANUAL/guide.txt", "Manual/說明.txt", "manual.txt"]
+        self.assertEqual(release.customer_files(valid), (sorted(valid), {}))
+
+    def test_matching_zip_and_manifest_cannot_mask_file_directory_collision(self):
+        archive = self.root / "case-conflict.zip"
+        body = b"synthetic manual"
+        names = ["Manual", "MANUAL/guide.txt"]
+        with zipfile.ZipFile(archive, "w") as z:
+            for name in names:
+                z.writestr("Codex/" + name, body)
+        records = {name: {"size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+                   for name in names}
+        with self.assertRaisesRegex(ValueError, "File/directory collision"):
+            release.verify_zip(archive, records)
+
     def test_runtime_identity_and_archive_integrity_are_checked(self):
         self.write("codex-code-mode-host.exe", native_exe() + b"modified")
         self.commit()
